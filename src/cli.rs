@@ -23,6 +23,12 @@ use spotidrop::report::ReportSummary;
 use spotidrop::spotify::SpotifyClient;
 use spotidrop::Error;
 
+use crate::i18n::{
+    tr, tr_fmt, CLI_HELP_ASCII, CLI_HELP_CONCURRENCY, CLI_HELP_CSV, CLI_HELP_FORMAT, CLI_HELP_LAYOUT,
+    CLI_HELP_MIN_SCORE, CLI_HELP_NAMING, CLI_HELP_NO_COVER, CLI_HELP_OUT, CLI_HELP_OVERWRITE,
+    CLI_HELP_REJECT_UNCERTAIN, CLI_HELP_URL,
+};
+
 /// Message affiché lorsqu'aucune source audio n'est configurée.
 pub const NO_PROVIDER_HELP: &str = "\
 Aucune source audio n'est configurée.
@@ -38,54 +44,42 @@ télécharger l'audio ; définissez P2M_YTDLP= (vide) pour le désactiver.";
 
 /// Récupère les métadonnées d'une playlist Spotify et construit un dossier taggé.
 #[derive(Debug, Parser)]
-#[command(name = "spotidrop", version, about = "Récupère une playlist Spotify et produit un dossier audio taggé, sans contournement de DRM.")]
+#[command(name = "spotidrop", version, about = crate::i18n::tr(crate::i18n::CLI_ABOUT))]
 pub struct Cli {
-    /// URL, URI ou identifiant de la playlist. Sans cette option, l'interface graphique s'ouvre.
-    #[arg(long, short = 'u', value_name = "URL")]
+    #[arg(long, short = 'u', value_name = "URL", help = tr(CLI_HELP_URL))]
     pub url: Option<String>,
 
-    /// Fichier CSV Exportify fournissant les métadonnées (remplace --url).
-    #[arg(long, value_name = "FILE")]
+    #[arg(long, value_name = "FILE", help = tr(CLI_HELP_CSV))]
     pub csv: Option<PathBuf>,
 
-    /// Dossier racine de sortie (le dossier de la playlist y est créé).
-    #[arg(long, short = 'o', value_name = "DIR")]
+    #[arg(long, short = 'o', value_name = "DIR", help = tr(CLI_HELP_OUT))]
     pub out: Option<PathBuf>,
 
-    /// Conteneur visé (aucun transcodage : l'extension suit la source).
-    #[arg(long, short = 'f', value_enum, value_name = "FORMAT")]
+    #[arg(long, short = 'f', value_enum, value_name = "FORMAT", help = tr(CLI_HELP_FORMAT))]
     pub format: Option<FormatArg>,
 
-    /// Nombre de pistes traitées simultanément (1 à 8).
-    #[arg(long, short = 'c', value_name = "N")]
+    #[arg(long, short = 'c', value_name = "N", help = tr(CLI_HELP_CONCURRENCY))]
     pub concurrency: Option<usize>,
 
-    /// Schéma de nommage des fichiers.
-    #[arg(long, value_enum, value_name = "SCHEME")]
+    #[arg(long, value_enum, value_name = "SCHEME", help = tr(CLI_HELP_NAMING))]
     pub naming: Option<NamingArg>,
 
-    /// Rangement en sous-dossiers.
-    #[arg(long, value_enum, value_name = "LAYOUT")]
+    #[arg(long, value_enum, value_name = "LAYOUT", help = tr(CLI_HELP_LAYOUT))]
     pub layout: Option<LayoutArg>,
 
-    /// Translittère les noms de fichiers en ASCII.
-    #[arg(long)]
+    #[arg(long, help = tr(CLI_HELP_ASCII))]
     pub ascii: bool,
 
-    /// N'intègre pas la pochette dans les fichiers.
-    #[arg(long)]
+    #[arg(long, help = tr(CLI_HELP_NO_COVER))]
     pub no_cover: bool,
 
-    /// Écrase les fichiers déjà présents.
-    #[arg(long)]
+    #[arg(long, help = tr(CLI_HELP_OVERWRITE))]
     pub overwrite: bool,
 
-    /// Score de correspondance minimal (0.0 à 1.0) avant signalement.
-    #[arg(long, value_name = "SCORE")]
+    #[arg(long, value_name = "SCORE", help = tr(CLI_HELP_MIN_SCORE))]
     pub min_score: Option<f32>,
 
-    /// Rejette les correspondances incertaines au lieu de les télécharger.
-    #[arg(long)]
+    #[arg(long, help = tr(CLI_HELP_REJECT_UNCERTAIN))]
     pub reject_uncertain: bool,
 }
 
@@ -136,17 +130,13 @@ impl From<NamingArg> for NamingScheme {
 /// Rangement en sous-dossiers, exposé au CLI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum LayoutArg {
-    /// Liste plate.
-    #[value(name = "flat")]
+    #[value(name = "flat", help = tr("Liste plate."))]
     Flat,
-    /// Un sous-dossier par artiste.
-    #[value(name = "artist")]
+    #[value(name = "artist", help = tr("Un sous-dossier par artiste."))]
     Artist,
-    /// Un sous-dossier par album.
-    #[value(name = "album")]
+    #[value(name = "album", help = tr("Un sous-dossier par album."))]
     Album,
-    /// Un sous-dossier `Artiste/Album`.
-    #[value(name = "artist-album")]
+    #[value(name = "artist-album", help = tr("Un sous-dossier `Artiste/Album`."))]
     ArtistAlbum,
 }
 
@@ -204,7 +194,10 @@ pub fn run(cli: Cli) -> ExitCode {
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(runtime) => runtime,
         Err(error) => {
-            eprintln!("Impossible de démarrer le runtime asynchrone : {error}");
+            eprintln!(
+                "{}",
+                tr_fmt("Impossible de démarrer le runtime asynchrone : {}", &[&error])
+            );
             return ExitCode::FAILURE;
         }
     };
@@ -213,13 +206,19 @@ pub fn run(cli: Cli) -> ExitCode {
 
 async fn run_async(cli: Cli) -> ExitCode {
     if cli.url.is_none() && cli.csv.is_none() {
-        eprintln!("Aucune source fournie : passez --url ou --csv, ou lancez l'interface graphique.");
+        eprintln!(
+            "{}",
+            tr("Aucune source fournie : passez --url ou --csv, ou lancez l'interface graphique.")
+        );
         return ExitCode::from(2);
     }
 
     let config = cli.to_config();
     if let Err(error) = config.validate() {
-        eprintln!("Configuration invalide : {}", describe_error(&error));
+        eprintln!(
+            "{}",
+            tr_fmt("Configuration invalide : {}", &[&describe_error(&error)])
+        );
         return ExitCode::FAILURE;
     }
 
@@ -227,15 +226,21 @@ async fn run_async(cli: Cli) -> ExitCode {
     let registry = match registry_from_config(&provider_config, config.format).await {
         Ok(registry) => Arc::new(registry),
         Err(error) => {
-            eprintln!("Chargement des providers impossible : {}", describe_error(&error));
+            eprintln!(
+                "{}",
+                tr_fmt("Chargement des providers impossible : {}", &[&describe_error(&error)])
+            );
             return ExitCode::FAILURE;
         }
     };
     if registry.is_empty() {
-        eprintln!("{NO_PROVIDER_HELP}");
+        eprintln!("{}", tr(NO_PROVIDER_HELP));
         return ExitCode::FAILURE;
     }
-    println!("Providers actifs : {}", registry.names().join(", "));
+    println!(
+        "{}",
+        tr_fmt("Providers actifs : {}", &[&registry.names().join(", ")])
+    );
 
     // Chemin d'entrée : CSV Exportify prioritaire (test sans identifiants),
     // sinon métadonnées Spotify via l'API publique.
@@ -243,7 +248,10 @@ async fn run_async(cli: Cli) -> ExitCode {
         match csv_source::read_file(&path) {
             Ok(playlist) => playlist,
             Err(error) => {
-                eprintln!("Lecture du CSV impossible : {}", describe_error(&error));
+                eprintln!(
+                    "{}",
+                    tr_fmt("Lecture du CSV impossible : {}", &[&describe_error(&error)])
+                );
                 return ExitCode::FAILURE;
             }
         }
@@ -252,25 +260,40 @@ async fn run_async(cli: Cli) -> ExitCode {
         let client = match SpotifyClient::new(Credentials::from_env().ok()) {
             Ok(client) => client,
             Err(error) => {
-                eprintln!("Initialisation du client Spotify impossible : {}", describe_error(&error));
+                eprintln!(
+                    "{}",
+                    tr_fmt(
+                        "Initialisation du client Spotify impossible : {}",
+                        &[&describe_error(&error)]
+                    )
+                );
                 return ExitCode::FAILURE;
             }
         };
         if !client.is_authenticated() {
             println!(
-                "Avertissement : aucun identifiant Spotify (SPOTIFY_CLIENT_ID / SPOTIFY_CLIENT_SECRET) ; \
-                 repli sur les métadonnées publiques (liste de pistes partielle possible)."
+                "{}",
+                tr("Avertissement : aucun identifiant Spotify (SPOTIFY_CLIENT_ID / SPOTIFY_CLIENT_SECRET) ; repli sur les métadonnées publiques (liste de pistes partielle possible).")
             );
         }
         match client.fetch_playlist(&url).await {
             Ok(playlist) => playlist,
             Err(error) => {
-                eprintln!("Récupération de la playlist impossible : {}", describe_error(&error));
+                eprintln!(
+                    "{}",
+                    tr_fmt("Récupération de la playlist impossible : {}", &[&describe_error(&error)])
+                );
                 return ExitCode::FAILURE;
             }
         }
     };
-    println!("Playlist « {} » : {} piste(s).", playlist.name, playlist.tracks.len());
+    println!(
+        "{}",
+        tr_fmt(
+            "Playlist « {} » : {} piste(s).",
+            &[&playlist.name, &playlist.tracks.len()]
+        )
+    );
 
     let (events_tx, mut events_rx) = mpsc::unbounded_channel();
     let cancel = CancellationToken::new();
@@ -280,7 +303,7 @@ async fn run_async(cli: Cli) -> ExitCode {
         let cancel = cancel.clone();
         tokio::spawn(async move {
             if tokio::signal::ctrl_c().await.is_ok() {
-                eprintln!("\nAnnulation demandée…");
+                eprintln!("\n{}", tr("Annulation demandée…"));
                 cancel.cancel();
             }
         });
@@ -289,7 +312,10 @@ async fn run_async(cli: Cli) -> ExitCode {
     let pipeline = match Pipeline::new(config, registry, Some(events_tx), cancel.clone()) {
         Ok(pipeline) => pipeline,
         Err(error) => {
-            eprintln!("Initialisation du pipeline impossible : {}", describe_error(&error));
+            eprintln!(
+                "{}",
+                tr_fmt("Initialisation du pipeline impossible : {}", &[&describe_error(&error)])
+            );
             return ExitCode::FAILURE;
         }
     };
@@ -308,7 +334,7 @@ async fn run_async(cli: Cli) -> ExitCode {
         Ok(report) => {
             println!();
             print_summary(&report.summary);
-            println!("Dossier de sortie : {}", report.output_dir);
+            println!("{}", tr_fmt("Dossier de sortie : {}", &[&report.output_dir]));
             if report.summary.failed > 0 {
                 ExitCode::from(1)
             } else {
@@ -316,7 +342,10 @@ async fn run_async(cli: Cli) -> ExitCode {
             }
         }
         Err(error) => {
-            eprintln!("Échec du traitement : {}", describe_error(&error));
+            eprintln!(
+                "{}",
+                tr_fmt("Échec du traitement : {}", &[&describe_error(&error)])
+            );
             ExitCode::FAILURE
         }
     }
@@ -325,34 +354,56 @@ async fn run_async(cli: Cli) -> ExitCode {
 fn print_event(event: &PipelineEvent) {
     match event {
         PipelineEvent::PlaylistResolved { name, total } => {
-            println!("Playlist « {name} » : {total} piste(s).");
+            println!(
+                "{}",
+                tr_fmt("Playlist « {} » : {} piste(s).", &[name, total])
+            );
         }
         PipelineEvent::TrackStarted { position, title } => {
-            println!("  [{position}] résolution de « {title} »…");
+            println!(
+                "{}",
+                tr_fmt("  [{}] résolution de « {} »…", &[position, title])
+            );
         }
         PipelineEvent::TrackResolved {
             position,
             provider,
             score,
         } => {
-            println!("  [{position}] source retenue : {provider} (score {score:.2}).");
+            let score = format!("{score:.2}");
+            println!(
+                "{}",
+                tr_fmt(
+                    "  [{}] source retenue : {} (score {}).",
+                    &[position, provider, &score]
+                )
+            );
         }
         PipelineEvent::TrackAvailable { position, .. } => {
-            println!("  [{position}] fichier téléchargé (écoutable).");
+            println!(
+                "{}",
+                tr_fmt("  [{}] fichier téléchargé (écoutable).", &[position])
+            );
         }
         PipelineEvent::TrackFinished { position, status, .. } => {
-            println!("  [{position}] {}.", status_label(*status));
+            println!(
+                "{}",
+                tr_fmt("  [{}] {}.", &[position, &status_label(*status)])
+            );
         }
         PipelineEvent::ReportWritten { path } => {
-            println!("Rapport écrit : {}", path.display());
+            println!("{}", tr_fmt("Rapport écrit : {}", &[&path.display()]));
         }
     }
 }
 
 fn print_summary(summary: &ReportSummary) {
     println!(
-        "Terminé : {} réussi(s), {} incertain(s), {} échec(s) sur {}.",
-        summary.success, summary.uncertain, summary.failed, summary.total
+        "{}",
+        tr_fmt(
+            "Terminé : {} réussi(s), {} incertain(s), {} échec(s) sur {}.",
+            &[&summary.success, &summary.uncertain, &summary.failed, &summary.total]
+        )
     );
 }
 
@@ -360,48 +411,55 @@ fn print_summary(summary: &ReportSummary) {
 pub fn status_label(status: spotidrop::report::TrackStatus) -> &'static str {
     use spotidrop::report::TrackStatus;
     match status {
-        TrackStatus::Success => "réussi",
-        TrackStatus::Uncertain => "incertain (source non officielle)",
-        TrackStatus::Failed => "échec",
+        TrackStatus::Success => tr("réussi"),
+        TrackStatus::Uncertain => tr("incertain (source non officielle)"),
+        TrackStatus::Failed => tr("échec"),
     }
 }
 
 /// Traduit une erreur du backend en message lisible.
 pub fn describe_error(error: &Error) -> String {
     match error {
-        Error::MissingCredentials => {
-            "Identifiants Spotify absents (SPOTIFY_CLIENT_ID / SPOTIFY_CLIENT_SECRET).".to_string()
-        }
+        Error::MissingCredentials => tr(
+            "Identifiants Spotify absents (SPOTIFY_CLIENT_ID / SPOTIFY_CLIENT_SECRET).",
+        )
+        .to_string(),
         Error::InvalidPlaylistReference(reference) => {
-            format!("Référence de playlist invalide : {reference}")
+            tr_fmt("Référence de playlist invalide : {}", &[reference])
         }
-        Error::InvalidCsv(detail) => format!("Fichier CSV Exportify invalide : {detail}"),
-        Error::SpotifyApi { status } => format!("L'API Spotify a répondu avec le statut {status}."),
-        Error::TokenEndpoint { status } => {
-            format!("Authentification Spotify refusée (statut {status}). Vérifiez vos identifiants.")
+        Error::InvalidCsv(detail) => tr_fmt("Fichier CSV Exportify invalide : {}", &[detail]),
+        Error::SpotifyApi { status } => {
+            tr_fmt("L'API Spotify a répondu avec le statut {}.", &[status])
         }
-        Error::EmptyPlaylist => "La playlist ne contient aucune piste exploitable.".to_string(),
-        Error::PublicMetadataUnavailable(id) => format!(
-            "Métadonnées publiques indisponibles pour {id} ; configurez des identifiants Spotify."
+        Error::TokenEndpoint { status } => tr_fmt(
+            "Authentification Spotify refusée (statut {}). Vérifiez vos identifiants.",
+            &[status],
         ),
-        Error::Http(inner) => format!("Erreur réseau : {inner}"),
-        Error::Json(inner) => format!("Réponse illisible : {inner}"),
-        Error::Io { path, source } => format!("Erreur d'E/S sur {} : {source}", path.display()),
-        Error::Tagging(inner) => format!("Échec d'écriture des tags : {inner}"),
-        Error::ProviderUnavailable(provider) => format!("Provider indisponible : {provider}"),
+        Error::EmptyPlaylist => tr("La playlist ne contient aucune piste exploitable.").to_string(),
+        Error::PublicMetadataUnavailable(id) => tr_fmt(
+            "Métadonnées publiques indisponibles pour {} ; configurez des identifiants Spotify.",
+            &[id],
+        ),
+        Error::Http(inner) => tr_fmt("Erreur réseau : {}", &[inner]),
+        Error::Json(inner) => tr_fmt("Réponse illisible : {}", &[inner]),
+        Error::Io { path, source } => {
+            tr_fmt("Erreur d'E/S sur {} : {}", &[&path.display(), &source])
+        }
+        Error::Tagging(inner) => tr_fmt("Échec d'écriture des tags : {}", &[inner]),
+        Error::ProviderUnavailable(provider) => tr_fmt("Provider indisponible : {}", &[provider]),
         Error::Provider { provider, detail } => {
-            format!("Échec du provider {provider} : {detail}")
+            tr_fmt("Échec du provider {} : {}", &[provider, detail])
         }
         Error::NoSource { position, title } => {
-            format!("Aucune source pour la piste {position} « {title} ».")
+            tr_fmt("Aucune source pour la piste {} « {} ».", &[position, title])
         }
         Error::ExternalCommand { command, code } => {
-            format!("La commande `{command}` a échoué (code {code}).")
+            tr_fmt("La commande `{}` a échoué (code {}).", &[command, code])
         }
         Error::InvalidPathComponent(component) => {
-            format!("Composant de chemin invalide : {component}")
+            tr_fmt("Composant de chemin invalide : {}", &[component])
         }
-        Error::Cancelled => "Opération annulée.".to_string(),
+        Error::Cancelled => tr("Opération annulée.").to_string(),
     }
 }
 

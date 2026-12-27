@@ -31,6 +31,8 @@ use spotidrop::report::{ReportSummary, TrackStatus};
 use spotidrop::spotify::SpotifyClient;
 
 use crate::cli::{describe_error, Cli, NO_PROVIDER_HELP};
+use crate::i18n::{current_lang, set_lang, tr, tr_fmt, Lang};
+use crate::settings::Settings;
 
 // ---------------------------------------------------------------------------
 // Palette (identique à la maquette HTML)
@@ -148,15 +150,15 @@ enum TrackStage {
 impl TrackStage {
     fn label(self) -> &'static str {
         match self {
-            TrackStage::Waiting => "En attente",
-            TrackStage::Searching => "Recherche yt-dlp",
-            TrackStage::Downloading => "Téléchargement",
+            TrackStage::Waiting => tr("En attente"),
+            TrackStage::Searching => tr("Recherche yt-dlp"),
+            TrackStage::Downloading => tr("Téléchargement"),
             // U+2714 « HEAVY CHECK MARK » : présent dans les polices embarquées
             // d'egui, contrairement à U+2713 « ✓ » qui ne s'affiche pas sur
             // macOS (glyphe absent → carré vide). Rendu identique partout.
-            TrackStage::Done => "✔ Terminé",
-            TrackStage::Uncertain => "Incertain",
-            TrackStage::Failed => "Échec",
+            TrackStage::Done => tr("✔ Terminé"),
+            TrackStage::Uncertain => tr("Incertain"),
+            TrackStage::Failed => tr("Échec"),
         }
     }
 
@@ -316,16 +318,46 @@ struct App {
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>, runtime: Runtime, initial: Cli) -> Self {
+    fn new(
+        cc: &eframe::CreationContext<'_>,
+        runtime: Runtime,
+        initial: Cli,
+        settings: Settings,
+    ) -> Self {
         configure_style(&cc.egui_ctx);
         install_symbol_font(&cc.egui_ctx);
         let config = initial.to_config();
-        // Sans dossier imposé en ligne de commande, la playlist est produite sur
-        // le Bureau (dans un sous-dossier portant le nom de la playlist).
-        let out_dir = if initial.out.is_none() {
-            default_output_dir()
-        } else {
+        // Réglages enregistrés lors des lancements précédents ; la ligne de
+        // commande reste prioritaire sur eux.
+        // Sans dossier imposé en ligne de commande, on reprend celui du dernier
+        // lancement, à défaut le Bureau (dans un sous-dossier portant le nom de
+        // la playlist).
+        let out_dir = if initial.out.is_some() {
             config.out_dir.clone()
+        } else {
+            settings
+                .out_dir
+                .as_deref()
+                .map(PathBuf::from)
+                .unwrap_or_else(default_output_dir)
+        };
+        let format = if initial.format.is_some() {
+            config.format
+        } else {
+            settings.format.unwrap_or(config.format)
+        };
+        let concurrency = if initial.concurrency.is_some() {
+            config.normalized_concurrency() as u32
+        } else {
+            settings
+                .concurrency
+                .unwrap_or(config.normalized_concurrency() as u32)
+                .clamp(1, 8)
+        };
+        let embed_cover = if initial.no_cover {
+            false
+        } else {
+            settings.embed_cover.unwrap_or(config.embed_cover)
         };
         let (sender, receiver) = mpsc::unbounded_channel();
 
@@ -338,10 +370,10 @@ impl App {
             rows: Vec::new(),
             started: Vec::new(),
             out_dir: out_dir.to_string_lossy().to_string(),
-            format: config.format,
-            lossless: config.format != OutputFormat::Mp3,
-            concurrency: config.normalized_concurrency() as u32,
-            embed_cover: config.embed_cover,
+            format,
+            lossless: format != OutputFormat::Mp3,
+            concurrency,
+            embed_cover,
             min_score: config.min_match_score,
             accept_uncertain: config.accept_uncertain,
             thumbnails: HashMap::new(),
@@ -393,10 +425,25 @@ impl App {
         }
     }
 
+    /// Enregistre les réglages de l'interface (écriture « au mieux »).
+    ///
+    /// Appelé dès qu'un réglage change : les valeurs sont ainsi conservées même
+    /// si l'application est fermée brutalement.
+    fn save_settings(&self) {
+        Settings {
+            out_dir: Some(self.out_dir.clone()),
+            format: Some(self.format),
+            concurrency: Some(self.concurrency),
+            embed_cover: Some(self.embed_cover),
+            lang: Some(current_lang()),
+        }
+        .save();
+    }
+
     /// Chargé un CSV Exportify et met à jour l'aperçu du tableau.
     fn load_csv(&mut self, path: &Path) -> Result<String, String> {
         let playlist = csv_source::read_file(path).map_err(|error| describe_error(&error))?;
-        let message = format!("{} piste(s) chargée(s).", playlist.tracks.len());
+        let message = tr_fmt("{} piste(s) chargée(s).", &[&playlist.tracks.len()]);
         self.rows = playlist.tracks.iter().map(TrackRow::from_track).collect();
         self.playlist_label = playlist.name.clone();
         self.total = self.rows.len();
@@ -459,7 +506,7 @@ impl App {
                 .map(|(index, _)| index)
                 .collect();
             if indices.is_empty() {
-                let message = "Sélectionnez au moins un titre à convertir.".to_string();
+                let message = tr("Sélectionnez au moins un titre à convertir.").to_string();
                 self.error = Some(message.clone());
                 self.set_toast(ctx, message);
                 return;
@@ -483,7 +530,7 @@ impl App {
             self.started.clear();
             PlaylistSource::Spotify(self.url.trim().to_string())
         } else {
-            let message = "Déposez un fichier CSV Exportify ou renseignez une URL Spotify.";
+            let message = tr("Déposez un fichier CSV Exportify ou renseignez une URL Spotify.");
             self.error = Some(message.to_string());
             self.set_toast(ctx, message);
             return;
@@ -539,12 +586,12 @@ impl App {
                             row.source_url = source_url;
                         }
                         let message = match status {
-                            TrackStatus::Success => "Piste remplacée.".to_string(),
+                            TrackStatus::Success => tr("Piste remplacée.").to_string(),
                             TrackStatus::Uncertain => {
-                                "Piste remplacée (source non officielle).".to_string()
+                                tr("Piste remplacée (source non officielle).").to_string()
                             }
                             TrackStatus::Failed => diagnostic
-                                .unwrap_or_else(|| "Le remplacement a échoué.".to_string()),
+                                .unwrap_or_else(|| tr("Le remplacement a échoué.").to_string()),
                         };
                         self.set_toast(ctx, message);
                     }
@@ -572,9 +619,9 @@ impl App {
                     self.summary = Some(summary);
                     self.set_toast(
                         ctx,
-                        format!(
+                        tr_fmt(
                             "Terminé : {} réussi(s), {} incertain(s), {} échec(s).",
-                            summary.success, summary.uncertain, summary.failed
+                            &[&summary.success, &summary.uncertain, &summary.failed],
                         ),
                     );
                 }
@@ -809,41 +856,67 @@ impl App {
     }
 
     fn settings_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        // Tout changement de réglage est enregistré à la fin de la carte, une
+        // seule écriture disque par image où l'utilisateur agit.
+        let mut changed = false;
         card(ui, |ui| {
             ui.label(
-                RichText::new("Paramètres d'export")
+                RichText::new(tr("Paramètres d'export"))
                     .size(14.0)
                     .strong()
                     .color(WHITE),
             );
             ui.add_space(8.0);
 
-            ui.label(RichText::new("Dossier de sortie").size(11.0).color(MUTED));
+            ui.label(RichText::new(tr("Langue")).size(11.0).color(MUTED));
+            egui::ComboBox::from_id_salt("language")
+                .width(ui.available_width())
+                .selected_text(current_lang().label())
+                .show_ui(ui, |ui| {
+                    for lang in Lang::ALL {
+                        if ui
+                            .selectable_label(current_lang() == lang, lang.label())
+                            .clicked()
+                        {
+                            set_lang(lang);
+                            changed = true;
+                        }
+                    }
+                });
+
+            ui.add_space(10.0);
+            ui.label(RichText::new(tr("Dossier de sortie")).size(11.0).color(MUTED));
             ui.horizontal(|ui| {
                 // Le bouton est posé **en premier**, depuis la droite : le champ
                 // ne prend ensuite que la place restante. La rangée ne peut donc
                 // jamais déborder de la section — un débordement rognerait les
                 // congés droits du cadre (qui paraîtraient alors carrés).
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if styled_button(ui, "Changer", GHOST_BUTTON, !self.running).clicked() {
+                    if styled_button(ui, tr("Changer"), GHOST_BUTTON, !self.running).clicked() {
                         if let Some(dir) = rfd::FileDialog::new()
                             .set_directory(&self.out_dir)
                             .pick_folder()
                         {
                             self.out_dir = dir.to_string_lossy().to_string();
+                            changed = true;
                         }
                     }
-                    ui.add_enabled(
-                        !self.running,
-                        egui::TextEdit::singleline(&mut self.out_dir)
-                            .desired_width(ui.available_width())
-                            .font(egui::TextStyle::Small),
-                    );
+                    if ui
+                        .add_enabled(
+                            !self.running,
+                            egui::TextEdit::singleline(&mut self.out_dir)
+                                .desired_width(ui.available_width())
+                                .font(egui::TextStyle::Small),
+                        )
+                        .changed()
+                    {
+                        changed = true;
+                    }
                 });
             });
 
             ui.add_space(10.0);
-            ui.label(RichText::new("Format de fichier").size(11.0).color(MUTED));
+            ui.label(RichText::new(tr("Format de fichier")).size(11.0).color(MUTED));
             ui.label(
                 RichText::new("MP3 • 320 kbit/s")
                     .size(12.0)
@@ -856,7 +929,7 @@ impl App {
                     !self.running,
                     egui::Checkbox::new(
                         &mut self.lossless,
-                        "Variante sans perte (WAV / FLAC)",
+                        tr("Variante sans perte (WAV / FLAC)"),
                     ),
                 )
                 .changed()
@@ -866,13 +939,21 @@ impl App {
                 } else {
                     OutputFormat::Mp3
                 };
+                changed = true;
             }
             if self.lossless {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.add_enabled_ui(!self.running, |ui| {
-                        ui.selectable_value(&mut self.format, OutputFormat::Flac, "FLAC");
-                        ui.selectable_value(&mut self.format, OutputFormat::Wav, "WAV");
+                        let flac = ui
+                            .selectable_value(&mut self.format, OutputFormat::Flac, "FLAC")
+                            .changed();
+                        let wav = ui
+                            .selectable_value(&mut self.format, OutputFormat::Wav, "WAV")
+                            .changed();
+                        if flac || wav {
+                            changed = true;
+                        }
                     });
                 });
             }
@@ -884,31 +965,50 @@ impl App {
                 .inner_margin(egui::Margin::symmetric(8.0, 6.0))
                 .show(ui, |ui| {
                     ui.label(
-                        RichText::new(format!("Artiste - Titre.{}", self.format.external_audio_format()))
-                            .size(11.0)
-                            .monospace()
-                            .color(MUTED),
+                        RichText::new(tr_fmt(
+                            "Artiste - Titre.{}",
+                            &[&self.format.external_audio_format()],
+                        ))
+                        .size(11.0)
+                        .monospace()
+                        .color(MUTED),
                     );
                 });
 
             ui.add_space(6.0);
-            ui.collapsing("Options avancées", |ui| {
+            ui.collapsing(tr("Options avancées"), |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Workers").size(11.0).color(MUTED));
-                    ui.add_enabled(
-                        !self.running,
-                        egui::Slider::new(&mut self.concurrency, 1..=8).show_value(true),
-                    );
+                    ui.label(RichText::new(tr("Workers")).size(11.0).color(MUTED));
+                    if ui
+                        .add_enabled(
+                            !self.running,
+                            egui::Slider::new(&mut self.concurrency, 1..=8).show_value(true),
+                        )
+                        .changed()
+                    {
+                        changed = true;
+                    }
                 });
                 ui.add_space(4.0);
                 ui.add_enabled_ui(!self.running, |ui| {
-                    ui.checkbox(&mut self.embed_cover, "Pochette intégrée");
-                    ui.checkbox(&mut self.accept_uncertain, "Accepter les incertains");
+                    if ui.checkbox(&mut self.embed_cover, tr("Pochette intégrée")).changed() {
+                        changed = true;
+                    }
+                    if ui
+                        .checkbox(&mut self.accept_uncertain, tr("Accepter les incertains"))
+                        .changed()
+                    {
+                        changed = true;
+                    }
                 });
             });
 
             let _ = ctx;
         });
+
+        if changed {
+            self.save_settings();
+        }
     }
 
     // ----- Zone principale ------------------------------------------------
@@ -959,19 +1059,19 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         ui.label(
-                            RichText::new("Pas encore de fichier CSV ?")
+                            RichText::new(tr("Pas encore de fichier CSV ?"))
                                 .size(14.0)
                                 .strong()
                                 .color(WHITE),
                         );
                         ui.label(
-                            RichText::new("1. Connectez-vous sur Exportify  •  2. Exportez la playlist  •  3. Déposez le CSV ici")
+                            RichText::new(tr("1. Connectez-vous sur Exportify  •  2. Exportez la playlist  •  3. Déposez le CSV ici"))
                                 .size(12.0)
                                 .color(MUTED),
                         );
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if styled_button(ui, "Ouvrir Exportify", PRIMARY_BUTTON, true).clicked() {
+                        if styled_button(ui, tr("Ouvrir Exportify"), PRIMARY_BUTTON, true).clicked() {
                             open_url("https://exportify.net/");
                         }
                     });
@@ -985,7 +1085,7 @@ impl App {
             // Léger retrait pour que le bouton tombe exactement sur l'axe des
             // autres éléments de la colonne.
             ui.add_space(3.0);
-            if styled_button(ui, "Parcourir un CSV", LIGHT_BUTTON, !self.running).clicked() {
+            if styled_button(ui, tr("Parcourir un CSV"), LIGHT_BUTTON, !self.running).clicked() {
                 if let Some(file) = rfd::FileDialog::new()
                     .add_filter("CSV Exportify", &["csv"])
                     .pick_file()
@@ -999,7 +1099,7 @@ impl App {
                     }
                 }
             }
-            if styled_button(ui, "Charger une playlist démo", GHOST_BUTTON, !self.running).clicked() {
+            if styled_button(ui, tr("Charger une playlist démo"), GHOST_BUTTON, !self.running).clicked() {
                 self.load_demo();
             }
         });
@@ -1018,14 +1118,14 @@ impl App {
                     upload_icon(ui, self.dropzone_hovered);
                     ui.add_space(8.0);
                     ui.label(
-                        RichText::new("Déposez votre fichier .csv Exportify ici")
+                        RichText::new(tr("Déposez votre fichier .csv Exportify ici"))
                             .size(16.0)
                             .strong()
                             .color(WHITE),
                     );
                     ui.add_space(4.0);
                     ui.label(
-                        RichText::new("Track Name • Artist Name(s) • Album Name • Duration (ms) — colonnes détectées automatiquement")
+                        RichText::new(tr("Track Name • Artist Name(s) • Album Name • Duration (ms) — colonnes détectées automatiquement"))
                             .size(11.0)
                             .color(MUTED),
                     );
@@ -1057,18 +1157,18 @@ impl App {
                     ui.vertical(|ui| {
                         ui.label(RichText::new(&label).size(18.0).strong().color(WHITE));
                         ui.label(
-                            RichText::new(format!(
-                                "{selected} / {total} titres sélectionnés  •  {}  •  {out_dir}",
-                                format_total_duration(duration)
+                            RichText::new(tr_fmt(
+                                "{} / {} titres sélectionnés  •  {}  •  {}",
+                                &[&selected, &total, &format_total_duration(duration), &out_dir],
                             ))
                             .size(11.0)
                             .color(MUTED),
                         );
                         if let Some(summary) = summary {
                             ui.label(
-                                RichText::new(format!(
+                                RichText::new(tr_fmt(
                                     "{} réussi(s)  •  {} incertain(s)  •  {} échec(s)",
-                                    summary.success, summary.uncertain, summary.failed
+                                    &[&summary.success, &summary.uncertain, &summary.failed],
                                 ))
                                 .size(11.0)
                                 .color(GREEN_TEXT),
@@ -1077,7 +1177,7 @@ impl App {
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         // Efface la playlist et réaffiche la zone de dépôt.
-                        if styled_button(ui, "Charger une autre", GHOST_BUTTON, !running).clicked() {
+                        if styled_button(ui, tr("Charger une autre"), GHOST_BUTTON, !running).clicked() {
                             self.clear();
                         }
                     });
@@ -1096,25 +1196,25 @@ impl App {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
             ui.painter().circle_filled(rect.center(), 4.5, dot);
             let status = if running {
-                "Téléchargement en cours…"
+                tr("Téléchargement en cours…")
             } else {
-                "Prêt — Aucun téléchargement en cours"
+                tr("Prêt — Aucun téléchargement en cours")
             };
             ui.label(RichText::new(status).size(12.0).color(WHITE));
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if running {
-                    if styled_button(ui, "Arrêter le téléchargement", danger_button(), true)
+                    if styled_button(ui, tr("Arrêter le téléchargement"), danger_button(), true)
                         .clicked()
                     {
                         self.confirm_stop = true;
                     }
-                } else if styled_button(ui, "Lancer le téléchargement", PRIMARY_BUTTON, selected > 0)
+                } else if styled_button(ui, tr("Lancer le téléchargement"), PRIMARY_BUTTON, selected > 0)
                     .clicked()
                 {
                     self.start(ctx);
                 }
-                if styled_button(ui, "Ouvrir le dossier", GHOST_BUTTON, has_report.is_some())
+                if styled_button(ui, tr("Ouvrir le dossier"), GHOST_BUTTON, has_report.is_some())
                     .clicked()
                 {
                     if let Some(dir) = &has_report {
@@ -1130,30 +1230,30 @@ impl App {
         if !self.confirm_stop {
             return;
         }
-        egui::Window::new("Arrêter le téléchargement")
+        egui::Window::new(tr("Arrêter le téléchargement"))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.label(
-                    RichText::new("Êtes-vous sûr de vouloir arrêter le téléchargement ?")
+                    RichText::new(tr("Êtes-vous sûr de vouloir arrêter le téléchargement ?"))
                         .size(13.0)
                         .color(WHITE),
                 );
                 ui.add_space(4.0);
                 ui.label(
-                    RichText::new("Les pistes déjà terminées sont conservées.")
+                    RichText::new(tr("Les pistes déjà terminées sont conservées."))
                         .size(11.0)
                         .color(MUTED),
                 );
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    if styled_button(ui, "Oui, arrêter", danger_button(), true).clicked() {
+                    if styled_button(ui, tr("Oui, arrêter"), danger_button(), true).clicked() {
                         self.cancel.cancel();
                         self.confirm_stop = false;
-                        self.set_toast(ctx, "Arrêt demandé : les pistes en cours se terminent.");
+                        self.set_toast(ctx, tr("Arrêt demandé : les pistes en cours se terminent."));
                     }
-                    if styled_button(ui, "Annuler", GHOST_BUTTON, true).clicked() {
+                    if styled_button(ui, tr("Annuler"), GHOST_BUTTON, true).clicked() {
                         self.confirm_stop = false;
                     }
                 });
@@ -1170,11 +1270,11 @@ impl App {
         };
         let percent = (fraction * 100.0).round() as u32;
         let status = if self.running {
-            "Téléchargement en cours…"
+            tr("Téléchargement en cours…")
         } else if self.summary.is_some() {
-            "Export terminé"
+            tr("Export terminé")
         } else {
-            "Prêt"
+            tr("Prêt")
         };
 
         section_frame()
@@ -1184,9 +1284,12 @@ impl App {
                     ui.label(RichText::new(status).size(12.0).color(WHITE));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
-                            RichText::new(format!("{done} / {total} terminés ({percent}%)"))
-                                .size(11.0)
-                                .color(MUTED),
+                            RichText::new(tr_fmt(
+                                "{} / {} terminés ({}%)",
+                                &[&done, &total, &percent],
+                            ))
+                            .size(11.0)
+                            .color(MUTED),
                         );
                     });
                 });
@@ -1237,13 +1340,13 @@ impl App {
                                 {
                                     toggle_all = true;
                                 }
-                                header_label(ui, "SOURCE");
+                                header_label(ui, tr("SOURCE"));
                                 header_label(ui, "#");
-                                header_label(ui, "TITRE / ARTISTE");
-                                header_label(ui, "ALBUM");
-                                header_label(ui, "DURÉE");
-                                header_label(ui, "STATUT");
-                                header_label(ui, "FICHIER");
+                                header_label(ui, tr("TITRE / ARTISTE"));
+                                header_label(ui, tr("ALBUM"));
+                                header_label(ui, tr("DURÉE"));
+                                header_label(ui, tr("STATUT"));
+                                header_label(ui, tr("FICHIER"));
                                 elastic_column(ui);
                                 ui.end_row();
 
@@ -1441,7 +1544,7 @@ impl App {
                 }
             }
         } else {
-            self.set_toast(ctx, "Seuls les fichiers .csv Exportify sont acceptés.");
+            self.set_toast(ctx, tr("Seuls les fichiers .csv Exportify sont acceptés."));
         }
     }
 }
@@ -1538,7 +1641,7 @@ async fn run_job(
         Err(error) => return WorkerMessage::Failed(describe_error(&error)),
     };
     if registry.is_empty() {
-        return WorkerMessage::Failed(NO_PROVIDER_HELP.to_string());
+        return WorkerMessage::Failed(tr(NO_PROVIDER_HELP).to_string());
     }
 
     let playlist = match source {
@@ -1607,7 +1710,7 @@ async fn run_single_job(
         Err(error) => return failure(describe_error(&error)),
     };
     if registry.is_empty() {
-        return failure(NO_PROVIDER_HELP.to_string());
+        return failure(tr(NO_PROVIDER_HELP).to_string());
     }
 
     let pipeline = match Pipeline::new(config, registry, None, cancel) {
@@ -1628,11 +1731,14 @@ async fn run_single_job(
 }
 
 /// Point d'entrée du mode graphique.
-pub fn run(initial: Cli) -> ExitCode {
+pub fn run(initial: Cli, settings: Settings) -> ExitCode {
     let runtime = match Runtime::new() {
         Ok(runtime) => runtime,
         Err(error) => {
-            eprintln!("Impossible de démarrer le runtime asynchrone : {error}");
+            eprintln!(
+                "{}",
+                tr_fmt("Impossible de démarrer le runtime asynchrone : {}", &[&error])
+            );
             return ExitCode::FAILURE;
         }
     };
@@ -1661,13 +1767,13 @@ pub fn run(initial: Cli) -> ExitCode {
     let result = eframe::run_native(
         "SpotiDrop",
         options,
-        Box::new(move |cc| Ok(Box::new(App::new(cc, runtime, initial)))),
+        Box::new(move |cc| Ok(Box::new(App::new(cc, runtime, initial, settings)))),
     );
 
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("Erreur d'interface : {error}");
+            eprintln!("{}", tr_fmt("Erreur d'interface : {}", &[&error]));
             ExitCode::FAILURE
         }
     }
@@ -2453,7 +2559,7 @@ fn thumbnail_cell(
                         .sense(egui::Sense::click()),
                 )
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text("Ouvrir la vidéo source");
+                .on_hover_text(tr("Ouvrir la vidéo source"));
             if response.clicked() {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(url.to_owned()));
             }
@@ -2465,7 +2571,7 @@ fn thumbnail_cell(
             let (_rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
             let response = response
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text("Ouvrir la vidéo source");
+                .on_hover_text(tr("Ouvrir la vidéo source"));
             if response.clicked() {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(url.to_owned()));
             }
@@ -2506,20 +2612,20 @@ fn row_actions(
     ui.horizontal(|ui| {
         if row.busy {
             ui.add(egui::Spinner::new().size(12.0).color(SKY));
-            ui.label(RichText::new("Remplacement…").size(11.0).color(SKY));
+            ui.label(RichText::new(tr("Remplacement…")).size(11.0).color(SKY));
             return;
         }
         if row.has_file() {
-            if styled_button(ui, "▶ Écouter", GHOST_BUTTON, true).clicked() {
+            if styled_button(ui, tr("▶ Écouter"), GHOST_BUTTON, true).clicked() {
                 if let Some(path) = &row.output_path {
                     actions.push(RowAction::Open(path.clone()));
                 }
             }
-            if styled_button(ui, "↻ Remplacer", GHOST_BUTTON, !running).clicked() {
+            if styled_button(ui, tr("↻ Remplacer"), GHOST_BUTTON, !running).clicked() {
                 actions.push(RowAction::Redownload(index));
             }
         } else if row.stage == TrackStage::Failed {
-            if styled_button(ui, "↻ Réessayer", GHOST_BUTTON, !running).clicked() {
+            if styled_button(ui, tr("↻ Réessayer"), GHOST_BUTTON, !running).clicked() {
                 actions.push(RowAction::Redownload(index));
             }
         } else {
