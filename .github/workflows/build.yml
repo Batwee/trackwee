@@ -39,13 +39,13 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/playlist-to-mp3.exe" `
-            "dist/playlist-to-mp3-${{ matrix.target }}.exe"
+          Copy-Item "target/${{ matrix.target }}/release/spotidrop.exe" `
+            "dist/spotidrop-${{ matrix.target }}.exe"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: playlist-to-mp3-${{ matrix.target }}
+          name: spotidrop-${{ matrix.target }}
           path: dist/*.exe
           if-no-files-found: error
 
@@ -73,18 +73,18 @@ jobs:
         run: |
           mkdir -p dist
           lipo -create \
-            target/aarch64-apple-darwin/release/playlist-to-mp3 \
-            target/x86_64-apple-darwin/release/playlist-to-mp3 \
-            -output dist/playlist-to-mp3-universal
-          chmod +x dist/playlist-to-mp3-universal
-          lipo -info dist/playlist-to-mp3-universal
+            target/aarch64-apple-darwin/release/spotidrop \
+            target/x86_64-apple-darwin/release/spotidrop \
+            -output dist/spotidrop-universal
+          chmod +x dist/spotidrop-universal
+          lipo -info dist/spotidrop-universal
 
       - name: Build .app bundle
         run: |
           VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           APP="dist/SpotiDrop.app"
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-          cp dist/playlist-to-mp3-universal "$APP/Contents/MacOS/SpotiDrop"
+          cp dist/spotidrop-universal "$APP/Contents/MacOS/SpotiDrop"
           chmod +x "$APP/Contents/MacOS/SpotiDrop"
           cp assets/icon.icns "$APP/Contents/Resources/icon.icns"
           cat > "$APP/Contents/Info.plist" <<PLIST
@@ -127,7 +127,7 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: playlist-to-mp3-macos-universal
+          name: spotidrop-macos-universal
           path: dist/SpotiDrop-macos-universal.zip
           if-no-files-found: error
 
@@ -146,8 +146,8 @@ jobs:
 
       - name: Rename assets
         run: |
-          mv dist/playlist-to-mp3-x86_64-pc-windows-msvc.exe dist/SpotiDrop.exe
-          mv dist/playlist-to-mp3-aarch64-pc-windows-msvc.exe dist/SpotiDrop-arm64.exe
+          mv dist/spotidrop-x86_64-pc-windows-msvc.exe dist/SpotiDrop.exe
+          mv dist/spotidrop-aarch64-pc-windows-msvc.exe dist/SpotiDrop-arm64.exe
 
       - name: Publish release
         uses: softprops/action-gh-release@v2

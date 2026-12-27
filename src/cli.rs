@@ -1,8 +1,8 @@
 //! Interface en ligne de commande.
 //!
 //! Toutes les chaînes destinées à l'utilisateur sont regroupées ici et dans
-//! [`crate::ui`] : le crate `playlist_to_mp3` ne renvoie que des structures
-//! typées ([`playlist_to_mp3::Error`], [`playlist_to_mp3::report`]).
+//! [`crate::ui`] : le crate `spotidrop` ne renvoie que des structures
+//! typées ([`spotidrop::Error`], [`spotidrop::report`]).
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -12,16 +12,16 @@ use clap::{Parser, ValueEnum};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use playlist_to_mp3::config::{
+use spotidrop::config::{
     absolutize, Credentials, FolderLayout, NamingScheme, OutputFormat, PipelineConfig,
     ProviderConfig,
 };
-use playlist_to_mp3::csv_source;
-use playlist_to_mp3::pipeline::{Pipeline, PipelineEvent};
-use playlist_to_mp3::provider::registry_from_config;
-use playlist_to_mp3::report::ReportSummary;
-use playlist_to_mp3::spotify::SpotifyClient;
-use playlist_to_mp3::Error;
+use spotidrop::csv_source;
+use spotidrop::pipeline::{Pipeline, PipelineEvent};
+use spotidrop::provider::registry_from_config;
+use spotidrop::report::ReportSummary;
+use spotidrop::spotify::SpotifyClient;
+use spotidrop::Error;
 
 /// Message affiché lorsqu'aucune source audio n'est configurée.
 pub const NO_PROVIDER_HELP: &str = "\
@@ -38,7 +38,7 @@ télécharger l'audio ; définissez P2M_YTDLP= (vide) pour le désactiver.";
 
 /// Récupère les métadonnées d'une playlist Spotify et construit un dossier taggé.
 #[derive(Debug, Parser)]
-#[command(name = "playlist-to-mp3", version, about = "Récupère une playlist Spotify et produit un dossier audio taggé, sans contournement de DRM.")]
+#[command(name = "spotidrop", version, about = "Récupère une playlist Spotify et produit un dossier audio taggé, sans contournement de DRM.")]
 pub struct Cli {
     /// URL, URI ou identifiant de la playlist. Sans cette option, l'interface graphique s'ouvre.
     #[arg(long, short = 'u', value_name = "URL")]
@@ -357,8 +357,8 @@ fn print_summary(summary: &ReportSummary) {
 }
 
 /// Libellé localisé d'un statut de piste.
-pub fn status_label(status: playlist_to_mp3::report::TrackStatus) -> &'static str {
-    use playlist_to_mp3::report::TrackStatus;
+pub fn status_label(status: spotidrop::report::TrackStatus) -> &'static str {
+    use spotidrop::report::TrackStatus;
     match status {
         TrackStatus::Success => "réussi",
         TrackStatus::Uncertain => "incertain (source non officielle)",
@@ -412,7 +412,7 @@ mod tests {
     #[test]
     fn parses_automation_arguments() {
         let cli = Cli::try_parse_from([
-            "playlist-to-mp3",
+            "spotidrop",
             "--url",
             "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M",
             "--out",
@@ -439,14 +439,14 @@ mod tests {
 
     #[test]
     fn absent_url_selects_the_gui_path() {
-        let cli = Cli::try_parse_from(["playlist-to-mp3"]).expect("aucune option");
+        let cli = Cli::try_parse_from(["spotidrop"]).expect("aucune option");
         assert!(cli.url.is_none());
     }
 
     #[test]
     fn parses_csv_source_argument() {
         let cli = Cli::try_parse_from([
-            "playlist-to-mp3",
+            "spotidrop",
             "--csv",
             "guitar_live.csv",
             "--format",
@@ -461,7 +461,7 @@ mod tests {
 
     #[test]
     fn defaults_are_applied_when_options_are_missing() {
-        let cli = Cli::try_parse_from(["playlist-to-mp3", "--url", "abc"]).expect("url seule");
+        let cli = Cli::try_parse_from(["spotidrop", "--url", "abc"]).expect("url seule");
         let config = cli.to_config();
         assert_eq!(config.format, OutputFormat::Mp3);
         assert_eq!(config.naming, NamingScheme::ArtistTitle);
@@ -471,7 +471,7 @@ mod tests {
 
     #[test]
     fn unknown_layout_is_rejected() {
-        let result = Cli::try_parse_from(["playlist-to-mp3", "--layout", "bogus"]);
+        let result = Cli::try_parse_from(["spotidrop", "--layout", "bogus"]);
         assert!(result.is_err());
     }
 }

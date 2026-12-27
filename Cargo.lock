@@ -2362,33 +2362,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
-name = "playlist-to-mp3"
-version = "0.2.2"
-dependencies = [
- "async-trait",
- "chrono",
- "clap",
- "csv",
- "directories",
- "eframe",
- "image",
- "lofty",
- "objc2 0.6.5",
- "png 0.17.16",
- "reqwest",
- "rfd",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 1.0.69",
- "tokio",
- "tokio-util",
- "tracing",
- "tracing-subscriber",
- "winres",
-]
-
-[[package]]
 name = "png"
 version = "0.17.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3075,6 +3048,33 @@ checksum = "6c82ecb6d3ec0fdcb95f7888314ae961077031c05fb6977ed0f27dab5433f17b"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "spotidrop"
+version = "0.2.2"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "clap",
+ "csv",
+ "directories",
+ "eframe",
+ "image",
+ "lofty",
+ "objc2 0.6.5",
+ "png 0.17.16",
+ "reqwest",
+ "rfd",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 1.0.69",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+ "winres",
 ]
 
 [[package]]

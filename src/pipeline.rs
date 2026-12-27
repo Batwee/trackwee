@@ -85,7 +85,7 @@ impl Pipeline {
         cancel: CancellationToken,
     ) -> Result<Self> {
         let http = reqwest::Client::builder()
-            .user_agent("playlist-to-mp3/0.1")
+            .user_agent("spotidrop/0.1")
             .timeout(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(10))
             .build()?;

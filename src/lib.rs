@@ -1,4 +1,4 @@
-//! Backend de `playlist-to-mp3`.
+//! Backend de `spotidrop`.
 //!
 //! Ce crate ne produit volontairement **aucune chaîne destinée à l'affichage** :
 //! la résolution, le matching, le taggage et l'organisation sur disque renvoient

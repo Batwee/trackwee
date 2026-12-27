@@ -19,16 +19,16 @@ use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use playlist_to_mp3::config::{
+use spotidrop::config::{
     absolutize, Credentials, FolderLayout, NamingScheme, OutputFormat, PipelineConfig,
     ProviderConfig,
 };
-use playlist_to_mp3::csv_source;
-use playlist_to_mp3::models::{Playlist, Track};
-use playlist_to_mp3::pipeline::{Pipeline, PipelineEvent};
-use playlist_to_mp3::provider::registry_from_config;
-use playlist_to_mp3::report::{ReportSummary, TrackStatus};
-use playlist_to_mp3::spotify::SpotifyClient;
+use spotidrop::csv_source;
+use spotidrop::models::{Playlist, Track};
+use spotidrop::pipeline::{Pipeline, PipelineEvent};
+use spotidrop::provider::registry_from_config;
+use spotidrop::report::{ReportSummary, TrackStatus};
+use spotidrop::spotify::SpotifyClient;
 
 use crate::cli::{describe_error, Cli, NO_PROVIDER_HELP};
 
@@ -1368,7 +1368,7 @@ impl App {
         let ctx = ctx.clone();
         self.runtime.spawn(async move {
             let client = match reqwest::Client::builder()
-                .user_agent("playlist-to-mp3/0.1")
+                .user_agent("spotidrop/0.1")
                 .timeout(Duration::from_secs(15))
                 .build()
             {
@@ -2707,7 +2707,7 @@ fn demo_playlist() -> Playlist {
         .iter()
         .enumerate()
         .map(|(index, (title, artist, album, seconds))| {
-            playlist_to_mp3::models::Track {
+            spotidrop::models::Track {
                 position: index as u32 + 1,
                 title: (*title).to_string(),
                 artists: vec![(*artist).to_string()],

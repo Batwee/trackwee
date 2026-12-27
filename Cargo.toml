@@ -1,21 +1,21 @@
 [package]
-name = "playlist-to-mp3"
+name = "spotidrop"
 version = "0.2.2"
 edition = "2021"
 rust-version = "1.82"
 description = "Récupère les métadonnées d'une playlist Spotify et construit un dossier audio structuré et taggé, sans contournement de DRM."
 license = "GPL-3.0-or-later"
 authors = ["Baptiste GARAY <Batwee@users.noreply.github.com>"]
-repository = "https://github.com/Batwee/playlist-to-mp3"
+repository = "https://github.com/Batwee/spotidrop"
 readme = "README.md"
-default-run = "playlist-to-mp3"
+default-run = "spotidrop"
 
 [lib]
-name = "playlist_to_mp3"
+name = "spotidrop"
 path = "src/lib.rs"
 
 [[bin]]
-name = "playlist-to-mp3"
+name = "spotidrop"
 path = "src/main.rs"
 
 [dependencies]

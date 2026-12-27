@@ -12,8 +12,6 @@ and a JSON run report.
 > delegates audio retrieval to configurable *providers* (local library, `yt-dlp`, or
 > an external tool you supply).
 
-> The crate and binary are named `playlist-to-mp3`.
-
 ## Availability
 
 | Platform | Status | Download |
@@ -71,7 +69,7 @@ retries and clean cancellation.
 
 ```bash
 cargo build --release
-# binary: target/release/playlist-to-mp3(.exe)
+# binary: target/release/spotidrop(.exe)
 ```
 
 ## GUI
@@ -79,7 +77,7 @@ cargo build --release
 Launch the binary **without** `--url` or `--csv`:
 
 ```bash
-playlist-to-mp3
+spotidrop
 ```
 
 The dark, minimalist interface lets you enter a URL *or* pick an Exportify CSV file,
@@ -93,13 +91,13 @@ Passing `--url` **or** `--csv` switches to automated (headless) mode:
 
 ```bash
 # Try it with an Exportify CSV export (no Spotify credentials required)
-playlist-to-mp3 --csv "C:/Users/Admin/Desktop/guitar_live.csv" --out ./out --format wav
+spotidrop --csv "C:/Users/Admin/Desktop/guitar_live.csv" --out ./out --format wav
 
 # From a Spotify URL
-playlist-to-mp3 --url "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M" --out ./out
+spotidrop --url "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M" --out ./out
 
 # Full control
-playlist-to-mp3 \
+spotidrop \
   --csv "playlist.csv" \
   --out "D:/Music" \
   --format flac \
@@ -255,7 +253,7 @@ live, reprise…), la piste est écrite mais marquée **incertaine**.
 Interfaces : graphique (sans `--url` ni `--csv`) ou ligne de commande. Sortie :
 un dossier par playlist, des pistes nommées `01 - Artiste - Titre.ext` et un
 `report.json`. Licence GPL-3.0-or-later. Le crate et l'exécutable s'appellent
-`playlist-to-mp3`.
+`spotidrop`.
 
 Disponibilité : les exécutables Windows `.exe` et macOS (Apple Silicon) sont
 téléchargeables en un clic depuis la page **Releases** (voir le tableau
