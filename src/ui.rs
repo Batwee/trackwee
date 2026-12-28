@@ -1,4 +1,4 @@
-//! Interface graphique (eframe/egui) au style « SpotiDrop ».
+//! Interface graphique (eframe/egui) au style « TrackWee ».
 //!
 //! Tout le travail lourd s'exécute sur un [`Runtime`] Tokio interne : la boucle
 //! de rendu ne fait que dépiler les messages du worker et redessiner. Les
@@ -19,16 +19,17 @@ use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use spotidrop::config::{
+use trackwee::config::{
     absolutize, Credentials, FolderLayout, NamingScheme, OutputFormat, PipelineConfig,
     ProviderConfig,
 };
-use spotidrop::csv_source;
-use spotidrop::models::{Playlist, Track};
-use spotidrop::pipeline::{Pipeline, PipelineEvent};
-use spotidrop::provider::registry_from_config;
-use spotidrop::report::{ReportSummary, TrackStatus};
-use spotidrop::spotify::SpotifyClient;
+use trackwee::csv_source;
+use trackwee::models::{Playlist, Track};
+use trackwee::pipeline::{Pipeline, PipelineEvent};
+use trackwee::provider::registry_from_config;
+use trackwee::report::{ReportSummary, TrackStatus};
+use trackwee::spotify::SpotifyClient;
+use trackwee::youtube::YouTubeClient;
 
 use crate::cli::{describe_error, Cli, NO_PROVIDER_HELP};
 use crate::i18n::{current_lang, set_lang, tr, tr_fmt, Lang};
@@ -38,12 +39,12 @@ use crate::settings::Settings;
 // Palette (identique à la maquette HTML)
 // ---------------------------------------------------------------------------
 
-/// Vert de marque Spotify.
-const GREEN: Color32 = Color32::from_rgb(0x1d, 0xb9, 0x54);
-/// Vert de survol.
-const GREEN_HOVER: Color32 = Color32::from_rgb(0x1e, 0xd7, 0x60);
-/// Vert lisible sur fond sombre.
-const GREEN_TEXT: Color32 = Color32::from_rgb(0x1f, 0xdf, 0x64);
+/// Violet de marque TrackWee (#8B5CF6).
+const VIOLET: Color32 = Color32::from_rgb(0x8b, 0x5c, 0xf6);
+/// Violet de survol (plus clair).
+const VIOLET_HOVER: Color32 = Color32::from_rgb(0xa7, 0x8b, 0xfa);
+/// Violet lisible sur fond sombre.
+const VIOLET_TEXT: Color32 = Color32::from_rgb(0xc4, 0xb5, 0xfd);
 const BLACK: Color32 = Color32::from_rgb(0x00, 0x00, 0x00);
 /// Couleur **unique** de l'application : fond de la fenêtre, de la barre de
 /// titre, des barres latérale/du bas et des écartements entre les sections.
@@ -73,7 +74,7 @@ const SECTION_GAP: f32 = 10.0;
 const TITLEBAR_INSET: f32 = if cfg!(target_os = "macos") { 28.0 } else { 0.0 };
 
 /// Marge supérieure supplémentaire du contenu des panneaux, appliquée sur
-/// toutes les plateformes pour que les premiers blocs (« SpotiDrop », « Pas
+/// toutes les plateformes pour que les premiers blocs (« TrackWee », « Pas
 /// encore de fichier CSV ? »…) ne collent pas à la barre de titre.
 const CONTENT_TOP_GAP: f32 = 3.0;
 
@@ -167,7 +168,7 @@ impl TrackStage {
             TrackStage::Waiting => MUTED,
             TrackStage::Searching | TrackStage::Uncertain => AMBER,
             TrackStage::Downloading => SKY,
-            TrackStage::Done => GREEN_TEXT,
+            TrackStage::Done => VIOLET_TEXT,
             TrackStage::Failed => RED,
         }
     }
@@ -233,10 +234,35 @@ struct ThumbnailRequest {
     url: String,
 }
 
+/// Plateforme servant à récupérer les métadonnées de la playlist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SourceKind {
+    /// Spotify : API publique ou fichier CSV Exportify. Source par défaut.
+    Spotify,
+    /// YouTube : métadonnées lues via yt-dlp.
+    Youtube,
+}
+
+impl Default for SourceKind {
+    fn default() -> Self {
+        SourceKind::Spotify
+    }
+}
+
+/// Étiquette du sélecteur de source (noms de marque, jamais traduits).
+fn source_label(kind: SourceKind) -> &'static str {
+    match kind {
+        SourceKind::Spotify => "Spotify",
+        SourceKind::Youtube => "YouTube",
+    }
+}
+
 /// Source des métadonnées de la playlist.
 enum PlaylistSource {
     /// URL, URI ou identifiant Spotify (API publique).
     Spotify(String),
+    /// Lien (ou identifiant) d'une playlist YouTube (résolue via yt-dlp).
+    Youtube(String),
     /// Playlist déjà résolue (CSV Exportify ou jeu de démonstration).
     Memory(Playlist),
 }
@@ -276,6 +302,8 @@ struct App {
     csv_path: String,
     playlist: Option<Playlist>,
     demo: bool,
+    /// Plateforme choisie pour récupérer les métadonnées (Spotify par défaut).
+    source: SourceKind,
 
     rows: Vec<TrackRow>,
     /// Indices de lignes effectivement lancés, dans l'ordre du pipeline.
@@ -295,7 +323,7 @@ struct App {
     /// Identifiants de vidéos dont la miniature est déjà demandée.
     thumbnail_requests: HashSet<String>,
     dropzone_hovered: bool,
-    /// Hauteur réellement mesurée du bloc « SpotiDrop » de la barre latérale.
+    /// Hauteur réellement mesurée du bloc « TrackWee » de la barre latérale.
     /// Elle sert à donner exactement la même hauteur à la section « Pas encore
     /// de fichier CSV ? » pour que les deux colonnes s'alignent au pixel près.
     brand_height: f32,
@@ -367,6 +395,10 @@ impl App {
             csv_path: String::new(),
             playlist: None,
             demo: false,
+            source: match initial.source {
+                Some(crate::cli::SourceArg::Youtube) => SourceKind::Youtube,
+                _ => SourceKind::Spotify,
+            },
             rows: Vec::new(),
             started: Vec::new(),
             out_dir: out_dir.to_string_lossy().to_string(),
@@ -496,7 +528,8 @@ impl App {
             return;
         }
 
-        // Priorité au CSV (ou démo) chargé ; sinon l'API Spotify publique.
+        // Priorité au CSV (ou démo) chargé ; sinon métadonnées récupérées
+        // depuis la plateforme choisie (Spotify par défaut, ou YouTube).
         let source = if let Some(playlist) = self.playlist.clone() {
             let indices: Vec<usize> = self
                 .rows
@@ -528,9 +561,18 @@ impl App {
             PlaylistSource::Memory(filtered)
         } else if !self.url.trim().is_empty() {
             self.started.clear();
-            PlaylistSource::Spotify(self.url.trim().to_string())
+            let url = self.url.trim().to_string();
+            match self.source {
+                SourceKind::Youtube => PlaylistSource::Youtube(url),
+                SourceKind::Spotify => PlaylistSource::Spotify(url),
+            }
         } else {
-            let message = tr("Déposez un fichier CSV Exportify ou renseignez une URL Spotify.");
+            let message = match self.source {
+                SourceKind::Youtube => tr("Collez le lien d'une playlist YouTube pour commencer."),
+                SourceKind::Spotify => {
+                    tr("Déposez un fichier CSV Exportify ou renseignez une URL Spotify.")
+                }
+            };
             self.error = Some(message.to_string());
             self.set_toast(ctx, message);
             return;
@@ -675,6 +717,7 @@ impl App {
                 status,
                 path,
                 source_url,
+                ..
             } => {
                 self.done += 1;
                 if let Some(index) = self.row_slot(position) {
@@ -803,7 +846,7 @@ impl App {
         painter.text(
             egui::pos2(title_rect.left() + 12.0, title_rect.center().y),
             egui::Align2::LEFT_CENTER,
-            "SpotiDrop",
+            "TrackWee",
             egui::FontId::proportional(12.5),
             MUTED,
         );
@@ -837,15 +880,15 @@ impl App {
         let frame = section_frame().show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(RichText::new("SpotiDrop").size(21.0).strong().color(WHITE));
+                    ui.label(RichText::new("TrackWee").size(21.0).strong().color(WHITE));
                     ui.label(
-                        RichText::new("Exportify CSV • Audio • Rust")
+                        RichText::new("Spotify • YouTube • Audio • Rust")
                             .size(11.0)
                             .color(MUTED),
                     );
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    badge(ui, concat!("v", env!("CARGO_PKG_VERSION")), GREEN);
+                    badge(ui, concat!("v", env!("CARGO_PKG_VERSION")), VIOLET);
                 });
             });
         });
@@ -1051,29 +1094,74 @@ impl App {
         section_frame()
             .inner_margin(egui::Margin::same(16.0))
             .show(ui, |ui| {
-                // Même hauteur que le bloc « SpotiDrop » de la barre latérale :
+                // Même hauteur que le bloc « TrackWee » de la barre latérale :
                 // les deux colonnes démarrent au même niveau, leurs bords
                 // inférieurs s'alignent donc aussi. La marge interne (16 px de
                 // chaque côté) est retirée de la hauteur totale mesurée.
                 ui.set_min_height((self.brand_height - 32.0).max(0.0));
+                let running = self.running;
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         ui.label(
-                            RichText::new(tr("Pas encore de fichier CSV ?"))
+                            RichText::new(tr("Source de la playlist"))
                                 .size(14.0)
                                 .strong()
                                 .color(WHITE),
                         );
-                        ui.label(
-                            RichText::new(tr("1. Connectez-vous sur Exportify  •  2. Exportez la playlist  •  3. Déposez le CSV ici"))
-                                .size(12.0)
-                                .color(MUTED),
-                        );
+                        let hint = match self.source {
+                            SourceKind::Spotify => tr(
+                                "1. Connectez-vous sur Exportify  •  2. Exportez la playlist  •  3. Déposez le CSV ici",
+                            ),
+                            SourceKind::Youtube => {
+                                tr("Collez le lien d'une playlist YouTube pour commencer.")
+                            }
+                        };
+                        ui.label(RichText::new(hint).size(12.0).color(MUTED));
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if styled_button(ui, tr("Ouvrir Exportify"), PRIMARY_BUTTON, true).clicked() {
-                            open_url("https://exportify.net/");
+                        // Sélecteur segmenté : Spotify (par défaut) ou YouTube.
+                        for kind in [SourceKind::Youtube, SourceKind::Spotify] {
+                            let label = source_label(kind);
+                            let style = if self.source == kind {
+                                PRIMARY_BUTTON
+                            } else {
+                                GHOST_BUTTON
+                            };
+                            if styled_button(ui, label, style, !running).clicked()
+                                && self.source != kind
+                            {
+                                // Changer de plateforme repart d'une ardoise
+                                // vierge : la playlist chargée (CSV/démo) ne doit
+                                // pas l'emporter sur la nouvelle source choisie.
+                                self.clear();
+                                self.source = kind;
+                            }
                         }
+                    });
+                });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let (open_label, open_target) = match self.source {
+                            SourceKind::Spotify => ("Exportify", "https://exportify.net/"),
+                            SourceKind::Youtube => ("YouTube", "https://www.youtube.com/"),
+                        };
+                        if styled_button(ui, &tr_fmt("Ouvrir {}", &[&open_label]), GHOST_BUTTON, true)
+                            .clicked()
+                        {
+                            open_url(open_target);
+                        }
+                        let hint = match self.source {
+                            SourceKind::Spotify => "https://open.spotify.com/playlist/…",
+                            SourceKind::Youtube => "https://www.youtube.com/playlist?list=…",
+                        };
+                        ui.add_enabled(
+                            !running,
+                            egui::TextEdit::singleline(&mut self.url)
+                                .hint_text(hint)
+                                .desired_width(ui.available_width())
+                                .font(egui::TextStyle::Small),
+                        );
                     });
                 });
             });
@@ -1085,7 +1173,10 @@ impl App {
             // Léger retrait pour que le bouton tombe exactement sur l'axe des
             // autres éléments de la colonne.
             ui.add_space(3.0);
-            if styled_button(ui, tr("Parcourir un CSV"), LIGHT_BUTTON, !self.running).clicked() {
+            // Le parcours de CSV Exportify ne concerne que la source Spotify.
+            if self.source == SourceKind::Spotify
+                && styled_button(ui, tr("Parcourir un CSV"), LIGHT_BUTTON, !self.running).clicked()
+            {
                 if let Some(file) = rfd::FileDialog::new()
                     .add_filter("CSV Exportify", &["csv"])
                     .pick_file()
@@ -1109,6 +1200,16 @@ impl App {
         // Aucune bordure : la zone se distingue uniquement par sa nuance de noir,
         // légèrement éclaircie au survol.
         let fill = if self.dropzone_hovered { HIGHLIGHT } else { ELEVATED };
+        let (title, hint) = match self.source {
+            SourceKind::Spotify => (
+                tr("Déposez votre fichier .csv Exportify ici"),
+                tr("Track Name • Artist Name(s) • Album Name • Duration (ms) — colonnes détectées automatiquement"),
+            ),
+            SourceKind::Youtube => (
+                tr("Collez le lien d'une playlist YouTube ci-dessus"),
+                tr("Ex. https://www.youtube.com/playlist?list=… — titres, durées et miniatures récupérés via yt-dlp"),
+            ),
+        };
         let response = egui::Frame::none()
             .fill(fill)
             .rounding(Rounding::same(12.0))
@@ -1117,18 +1218,9 @@ impl App {
                 ui.vertical_centered(|ui| {
                     upload_icon(ui, self.dropzone_hovered);
                     ui.add_space(8.0);
-                    ui.label(
-                        RichText::new(tr("Déposez votre fichier .csv Exportify ici"))
-                            .size(16.0)
-                            .strong()
-                            .color(WHITE),
-                    );
+                    ui.label(RichText::new(title).size(16.0).strong().color(WHITE));
                     ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(tr("Track Name • Artist Name(s) • Album Name • Duration (ms) — colonnes détectées automatiquement"))
-                            .size(11.0)
-                            .color(MUTED),
-                    );
+                    ui.label(RichText::new(hint).size(11.0).color(MUTED));
                 });
             })
             .response;
@@ -1171,7 +1263,7 @@ impl App {
                                     &[&summary.success, &summary.uncertain, &summary.failed],
                                 ))
                                 .size(11.0)
-                                .color(GREEN_TEXT),
+                                .color(VIOLET_TEXT),
                             );
                         }
                     });
@@ -1190,9 +1282,11 @@ impl App {
         let selected = self.selected_rows().count();
         let running = self.running;
         let has_report = self.report_dir.clone();
+        // Lancement possible dès qu'une playlist est chargée ou qu'un lien est saisi.
+        let can_start = selected > 0 || !self.url.trim().is_empty();
         ui.horizontal(|ui| {
             // Statut, précédé d'une pastille colorée.
-            let dot = if running { SKY } else { GREEN };
+            let dot = if running { SKY } else { VIOLET };
             let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
             ui.painter().circle_filled(rect.center(), 4.5, dot);
             let status = if running {
@@ -1209,7 +1303,7 @@ impl App {
                     {
                         self.confirm_stop = true;
                     }
-                } else if styled_button(ui, tr("Lancer le téléchargement"), PRIMARY_BUTTON, selected > 0)
+                } else if styled_button(ui, tr("Lancer le téléchargement"), PRIMARY_BUTTON, can_start)
                     .clicked()
                 {
                     self.start(ctx);
@@ -1296,7 +1390,7 @@ impl App {
                 ui.add_space(6.0);
                 ui.add(
                     egui::ProgressBar::new(fraction)
-                        .fill(GREEN)
+                        .fill(VIOLET)
                         .rounding(Rounding::same(4.0))
                         .desired_height(6.0)
                         .animate(self.running),
@@ -1471,7 +1565,7 @@ impl App {
         let ctx = ctx.clone();
         self.runtime.spawn(async move {
             let client = match reqwest::Client::builder()
-                .user_agent("spotidrop/0.1")
+                .user_agent("trackwee/0.1")
                 .timeout(Duration::from_secs(15))
                 .build()
             {
@@ -1646,6 +1740,13 @@ async fn run_job(
 
     let playlist = match source {
         PlaylistSource::Memory(playlist) => playlist,
+        PlaylistSource::Youtube(url) => {
+            let client = YouTubeClient::from_env();
+            match client.fetch_playlist(&url).await {
+                Ok(playlist) => playlist,
+                Err(error) => return WorkerMessage::Failed(describe_error(&error)),
+            }
+        }
         PlaylistSource::Spotify(url) => {
             let client = match SpotifyClient::new(Credentials::from_env().ok()) {
                 Ok(client) => client,
@@ -1718,7 +1819,7 @@ async fn run_single_job(
         Err(error) => return failure(describe_error(&error)),
     };
 
-    match pipeline.run_single(&playlist_name, &track).await {
+    match pipeline.run_single(&playlist_name, &track, false).await {
         Ok(report) => WorkerMessage::TrackReplaced {
             position,
             status: report.status,
@@ -1751,7 +1852,7 @@ pub fn run(initial: Cli, settings: Settings) -> ExitCode {
     // inchangé).
     let native_decorations = cfg!(target_os = "macos");
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("SpotiDrop")
+        .with_title("TrackWee")
         .with_decorations(native_decorations)
         .with_inner_size([1180.0, 780.0])
         .with_min_inner_size([920.0, 620.0]);
@@ -1765,7 +1866,7 @@ pub fn run(initial: Cli, settings: Settings) -> ExitCode {
     };
 
     let result = eframe::run_native(
-        "SpotiDrop",
+        "TrackWee",
         options,
         Box::new(move |cc| Ok(Box::new(App::new(cc, runtime, initial, settings)))),
     );
@@ -2122,13 +2223,13 @@ fn install_symbol_font(ctx: &egui::Context) {
     if let Some(data) = SYMBOL_CANDIDATES.iter().find_map(|path| std::fs::read(path).ok()) {
         fonts
             .font_data
-            .insert("p2m-symbols".to_owned(), egui::FontData::from_owned(data));
+            .insert("trackwee-symbols".to_owned(), egui::FontData::from_owned(data));
         for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
             fonts
                 .families
                 .entry(family)
                 .or_default()
-                .push("p2m-symbols".to_owned());
+                .push("trackwee-symbols".to_owned());
         }
     }
 
@@ -2166,9 +2267,9 @@ fn configure_style(ctx: &egui::Context) {
     visuals.extreme_bg_color = HIGHLIGHT;
     visuals.faint_bg_color = ELEVATED;
     visuals.override_text_color = Some(WHITE);
-    visuals.hyperlink_color = GREEN_TEXT;
-    visuals.selection.bg_fill = GREEN.gamma_multiply(0.35);
-    visuals.selection.stroke = Stroke::new(1.0_f32, GREEN);
+    visuals.hyperlink_color = VIOLET_TEXT;
+    visuals.selection.bg_fill = VIOLET.gamma_multiply(0.35);
+    visuals.selection.stroke = Stroke::new(1.0_f32, VIOLET);
     // Aucune bordure nulle part : ni contour de fenêtre, ni trait de séparation
     // des panneaux (egui dessine ce dernier avec `noninteractive.bg_stroke`).
     visuals.window_stroke = Stroke::NONE;
@@ -2240,7 +2341,7 @@ fn uniform_section_spacing(ui: &mut egui::Ui) {
 /// Famille de police interne réservée aux glyphes de fenêtre natifs (voir
 /// [`install_symbol_font`]). Elle n'est employée que par les boutons réduire /
 /// agrandir / fermer.
-const WINDOW_ICON_FAMILY: &str = "spotidrop-window-icons";
+const WINDOW_ICON_FAMILY: &str = "trackwee-window-icons";
 
 /// Vrai lorsque les glyphes de fenêtre du système ont pu être chargés au
 /// démarrage : les boutons sont alors rendus avec la police native, sinon avec
@@ -2435,8 +2536,8 @@ struct ButtonStyle {
 }
 
 const PRIMARY_BUTTON: ButtonStyle = ButtonStyle {
-    base: GREEN,
-    hover: GREEN_HOVER,
+    base: VIOLET,
+    hover: VIOLET_HOVER,
     text: BLACK,
 };
 const LIGHT_BUTTON: ButtonStyle = ButtonStyle {
@@ -2641,11 +2742,11 @@ fn row_actions(
 fn album_tile(ui: &mut egui::Ui) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(56.0, 56.0), egui::Sense::hover());
     let painter = ui.painter().clone();
-    painter.rect_filled(rect, Rounding::same(8.0), GREEN.gamma_multiply(0.20));
+    painter.rect_filled(rect, Rounding::same(8.0), VIOLET.gamma_multiply(0.20));
     let center = rect.center();
     let head = egui::pos2(center.x - 4.0, center.y + 7.0);
-    painter.circle_filled(head, 4.5, GREEN_TEXT);
-    let stroke = Stroke::new(2.2_f32, GREEN_TEXT);
+    painter.circle_filled(head, 4.5, VIOLET_TEXT);
+    let stroke = Stroke::new(2.2_f32, VIOLET_TEXT);
     painter.line_segment(
         [
             egui::pos2(head.x + 4.5, head.y),
@@ -2664,7 +2765,7 @@ fn album_tile(ui: &mut egui::Ui) {
 
 /// Icône de dépôt de fichier (flèche vers le bas + ondes).
 fn upload_icon(ui: &mut egui::Ui, hovered: bool) {
-    let color = if hovered { GREEN_HOVER } else { GREEN };
+    let color = if hovered { VIOLET_HOVER } else { VIOLET };
     let (rect, _) = ui.allocate_exact_size(egui::vec2(46.0, 46.0), egui::Sense::hover());
     let painter = ui.painter().clone();
     let center = rect.center();
@@ -2813,7 +2914,7 @@ fn demo_playlist() -> Playlist {
         .iter()
         .enumerate()
         .map(|(index, (title, artist, album, seconds))| {
-            spotidrop::models::Track {
+            trackwee::models::Track {
                 position: index as u32 + 1,
                 title: (*title).to_string(),
                 artists: vec![(*artist).to_string()],

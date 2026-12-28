@@ -390,6 +390,53 @@ pub fn uploader_matches_artist(target: &Track, candidate: &AudioCandidate) -> bo
         || crate::query::matches_artist_word(&stripped, &tokens)
 }
 
+/// Marqueurs (titre ou description) signalant un clip / une vidéo musicale.
+///
+/// Ces mentions apparaissent sur les clips et vidéos officielles, jamais sur un
+/// enregistrement purement audio (« … (Audio) », chaîne « - Topic »). Ils
+/// servent à proposer le remplacement par une version audio du même morceau.
+const CLIP_MARKERS: &[&str] = &[
+    "clip",
+    "clip officiel",
+    "clip video",
+    "videoclip",
+    "music video",
+    "video clip",
+    "official video",
+    "official music video",
+    "official audio video",
+    "video officielle",
+    "video officiel",
+    "lyric video",
+    "paroles video",
+];
+
+/// Longueur maximale de description prise en compte pour la détection.
+///
+/// Les mentions « clip » figurent en tête de description ; borner évite de
+/// normaliser des descriptions de plusieurs dizaines de kilo-octets.
+const MAX_DESCRIPTION_CHARS: usize = 4000;
+
+/// `true` si le titre ou la description trahit un clip / une vidéo musicale.
+///
+/// La recherche se fait mot à mot sur le texte normalisé (minuscules, sans
+/// ponctuation ni accents) : « clip », « music video », « official video »…
+/// Un extrait de description est analysé, large en tête.
+pub fn is_clip(title: Option<&str>, description: Option<&str>) -> bool {
+    let title = normalize(title.unwrap_or_default());
+    let description: String = description
+        .unwrap_or_default()
+        .chars()
+        .take(MAX_DESCRIPTION_CHARS)
+        .collect();
+    let description = normalize(&description);
+
+    CLIP_MARKERS.iter().any(|marker| {
+        let padded = format!(" {marker} ");
+        format!(" {title} ").contains(&padded) || format!(" {description} ").contains(&padded)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -561,5 +608,25 @@ mod tests {
         let mut no_channel = candidate("Nightcall", "", 257_000);
         no_channel.artists.clear();
         assert!(uploader_matches_artist(&target, &no_channel));
+    }
+
+    #[test]
+    fn clip_detected_from_title_or_description() {
+        // Le titre suffit.
+        assert!(is_clip(Some("Kavinsky - Nightcall (Official Video)"), None));
+        assert!(is_clip(Some("Song (CLIP OFFICIEL)"), None));
+        // Le marqueur peut n'apparaître que dans la description.
+        assert!(is_clip(
+            Some("Song (Audio)"),
+            Some("Regardez le music video sur notre chaîne")
+        ));
+        // Un enregistrement purement audio n'est pas un clip.
+        assert!(!is_clip(
+            Some("Kavinsky - Nightcall (Audio)"),
+            Some("Artiste : Kavinsky")
+        ));
+        assert!(!is_clip(Some("Song"), None));
+        // « clip » doit être un mot entier (« clipped », « éclipse » exclus).
+        assert!(!is_clip(Some("Eclipse"), Some("A clipped recording")));
     }
 }

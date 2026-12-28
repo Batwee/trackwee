@@ -1,8 +1,8 @@
 //! Réglages persistants de l'interface.
 //!
 //! Le fichier est écrit dans le dossier de configuration natif fourni par
-//! `directories` : Windows `%APPDATA%\batwee\spotidrop\config`, macOS
-//! `~/Library/Application Support/io.batwee.spotidrop` et Linux `~/.config/spotidrop`
+//! `directories` : Windows `%APPDATA%\batwee\trackwee\config`, macOS
+//! `~/Library/Application Support/io.batwee.trackwee` et Linux `~/.config/trackwee`
 //! (ou `$XDG_CONFIG_HOME`). Comme ce sont des réglages d'utilisateur — et non un
 //! cache jetable — ils ne sont pas rangés dans le dossier de cache.
 //!
@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::Lang;
-use spotidrop::config::OutputFormat;
+use trackwee::config::OutputFormat;
 
 /// Réglages que l'utilisateur retrouve d'un lancement à l'autre.
 ///
@@ -64,7 +64,7 @@ impl Settings {
 
 /// `…/config/settings.json` dans l'emplacement natif de la plateforme.
 fn settings_path() -> Option<PathBuf> {
-    directories::ProjectDirs::from("io", "batwee", "spotidrop")
+    directories::ProjectDirs::from("io", "batwee", "trackwee")
         .map(|dirs| dirs.config_dir().join("settings.json"))
 }
 

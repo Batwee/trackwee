@@ -11,8 +11,8 @@ fn main() {
     {
         let mut resource = winres::WindowsResource::new();
         resource.set_icon("assets/icon.ico");
-        resource.set("FileDescription", "SpotiDrop — Exportify CSV vers audio");
-        resource.set("ProductName", "SpotiDrop");
+        resource.set("FileDescription", "TrackWee — Playlists Spotify / YouTube vers audio");
+        resource.set("ProductName", "TrackWee");
         resource.set("LegalCopyright", "GPL-3.0-or-later");
         if let Err(error) = resource.compile() {
             // Ne bloque pas la compilation : l'exe reste fonctionnel sans icône.

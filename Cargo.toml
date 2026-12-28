@@ -1,21 +1,21 @@
 [package]
-name = "spotidrop"
+name = "trackwee"
 version = "0.2.3"
 edition = "2021"
 rust-version = "1.82"
-description = "Récupère les métadonnées d'une playlist Spotify et construit un dossier audio structuré et taggé, sans contournement de DRM."
+description = "Récupère les métadonnées d'une playlist Spotify (par défaut) ou YouTube et construit un dossier audio structuré et taggé, sans contournement de DRM."
 license = "GPL-3.0-or-later"
 authors = ["Baptiste GARAY <Batwee@users.noreply.github.com>"]
-repository = "https://github.com/Batwee/spotidrop"
+repository = "https://github.com/Batwee/trackwee"
 readme = "README.md"
-default-run = "spotidrop"
+default-run = "trackwee"
 
 [lib]
-name = "spotidrop"
+name = "trackwee"
 path = "src/lib.rs"
 
 [[bin]]
-name = "spotidrop"
+name = "trackwee"
 path = "src/main.rs"
 
 [dependencies]

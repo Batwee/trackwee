@@ -50,10 +50,12 @@ pub enum PipelineEvent {
     TrackAvailable { position: u32, path: PathBuf },
     /// Une piste est terminée (statut final) ; `path` est renseigné si un
     /// fichier a été écrit (permet à l'UI d'ouvrir/écouter le résultat) et
-    /// `source_url` donne le lien de la vidéo téléchargée.
+    /// `source_url` donne le lien de la vidéo téléchargée. `is_clip` signale
+    /// une source qui est un clip (à remplacer par une version audio).
     TrackFinished {
         position: u32,
         status: TrackStatus,
+        is_clip: bool,
         path: Option<PathBuf>,
         source_url: Option<String>,
     },
@@ -85,7 +87,7 @@ impl Pipeline {
         cancel: CancellationToken,
     ) -> Result<Self> {
         let http = reqwest::Client::builder()
-            .user_agent("spotidrop/0.1")
+            .user_agent("trackwee/0.1")
             .timeout(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(10))
             .build()?;
@@ -164,7 +166,8 @@ impl Pipeline {
             let fallback_cover = playlist_cover.clone();
             tasks.spawn(async move {
                 let report =
-                    process_track(inner, &output_dir, &track, fallback_cover.as_ref(), false).await;
+                    process_track(inner, &output_dir, &track, fallback_cover.as_ref(), false, false)
+                        .await;
                 drop(permit);
                 report
             });
@@ -176,6 +179,7 @@ impl Pipeline {
                     self.inner.emit(PipelineEvent::TrackFinished {
                         position: report.position,
                         status: report.status,
+                        is_clip: report.is_clip,
                         path: report.output_path.as_deref().map(PathBuf::from),
                         source_url: report.source_url.clone(),
                     });
@@ -208,6 +212,7 @@ impl Pipeline {
             total = report.summary.total,
             success = report.summary.success,
             uncertain = report.summary.uncertain,
+            clips = report.summary.clips,
             failed = report.summary.failed,
             "pipeline terminé"
         );
@@ -217,8 +222,15 @@ impl Pipeline {
     /// Retraite une seule piste et **remplace** le fichier existant.
     ///
     /// Utilisé par l'UI pour re-télécharger une version jugée incorrecte sans
-    /// relancer la playlist entière ni toucher au rapport global.
-    pub async fn run_single(&self, playlist_name: &str, track: &Track) -> Result<TrackReport> {
+    /// relancer la playlist entière ni toucher au rapport global. `music_only`
+    /// restreint la recherche aux versions **audio/musicales** (remplacement
+    /// d'un clip).
+    pub async fn run_single(
+        &self,
+        playlist_name: &str,
+        track: &Track,
+        music_only: bool,
+    ) -> Result<TrackReport> {
         self.inner.config.validate()?;
         if self.inner.registry.is_empty() {
             return Err(Error::Provider {
@@ -240,7 +252,15 @@ impl Pipeline {
             .map_err(|error| Error::io(&output_dir, error))?;
 
         let cover = self.inner.load_cover_url(track.cover_url.as_deref()).await;
-        Ok(process_track(self.inner.clone(), &output_dir, track, cover.as_ref(), true).await)
+        Ok(process_track(
+            self.inner.clone(),
+            &output_dir,
+            track,
+            cover.as_ref(),
+            true,
+            music_only,
+        )
+        .await)
     }
 }
 
@@ -288,18 +308,21 @@ impl Inner {
 /// Les candidats sont essayés du meilleur au moins bon : un MP3 sous le débit
 /// minimal exigé, ou dont la récupération échoue, est écarté au profit de la
 /// source suivante (`force_overwrite` est réservé au ré-téléchargement).
+/// `music_only` restreint la résolution aux versions audio/musicales.
 async fn process_track(
     inner: Arc<Inner>,
     output_dir: &Path,
     track: &Track,
     fallback_cover: Option<&CoverArt>,
     force_overwrite: bool,
+    music_only: bool,
 ) -> TrackReport {
     let mut report = TrackReport {
         position: track.position,
         title: track.title.clone(),
         artists: track.artists.clone(),
         status: TrackStatus::Failed,
+        is_clip: false,
         provider: None,
         match_score: None,
         output_path: None,
@@ -317,12 +340,18 @@ async fn process_track(
         title: track.title.clone(),
     });
 
-    // 1. Résolution : tous les candidats, classés par score décroissant.
+    // 1. Résolution : tous les candidats, classés par score décroissant. Le
+    //    remplacement d'un clip restreint la recherche aux versions audio.
     if inner.rate.acquire(&inner.cancel).await.is_err() {
         report.reason = Some(FailureReason::Cancelled);
         return report;
     }
-    let candidates = match inner.registry.resolve_ranked(track).await {
+    let resolved = if music_only {
+        inner.registry.resolve_ranked_music(track).await
+    } else {
+        inner.registry.resolve_ranked(track).await
+    };
+    let candidates = match resolved {
         Ok(candidates) => candidates,
         Err(error) if error.is_cancelled() => {
             report.reason = Some(FailureReason::Cancelled);
@@ -405,7 +434,7 @@ async fn process_track(
         };
 
         // 3. Récupération vers un fichier temporaire (le taggage a besoin du conteneur).
-        let temp_path = output_dir.join(format!(".p2m-{}.part.{}", track.position, extension));
+        let temp_path = output_dir.join(format!(".trackwee-{}.part.{}", track.position, extension));
         let fetched = retry_with_rate(
             inner.config.max_retries,
             &inner.rate,
@@ -478,6 +507,11 @@ async fn process_track(
         };
         report.reason = None;
         report.diagnostic = None;
+        // Détection de clip (titre + description) : métadonnées seules, sans
+        // téléchargement supplémentaire. Un clip est signalé pour proposer une
+        // version audio du même morceau.
+        let description = provider.describe(candidate).await;
+        report.is_clip = matcher::is_clip(candidate.title.as_deref(), description.as_deref());
         inner.emit(PipelineEvent::TrackAvailable {
             position: track.position,
             path: destination.clone(),
@@ -621,6 +655,7 @@ fn cancelled_report(track: &Track) -> TrackReport {
         title: track.title.clone(),
         artists: track.artists.clone(),
         status: TrackStatus::Failed,
+        is_clip: false,
         provider: None,
         match_score: None,
         output_path: None,

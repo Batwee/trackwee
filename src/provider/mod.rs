@@ -44,8 +44,23 @@ pub trait AudioSourceProvider: Send + Sync {
     /// [`ProviderRegistry::resolve_best`] via [`crate::matcher`].
     async fn resolve(&self, track: &Track) -> Result<Vec<AudioCandidate>>;
 
+    /// Résout une piste en ne retenant que des **versions audio/musicales**
+    /// (YouTube Music), pour remplacer un clip. Le comportement par défaut est
+    /// celui de [`AudioSourceProvider::resolve`] : seuls les providers capables
+    /// de distinguer une version audio le surchargent.
+    async fn resolve_music(&self, track: &Track) -> Result<Vec<AudioCandidate>> {
+        self.resolve(track).await
+    }
+
     /// Matérialise `candidate` dans `destination` (chemin complet).
     async fn fetch(&self, candidate: &AudioCandidate, destination: &Path) -> Result<()>;
+
+    /// Récupère la description d'une vidéo (métadonnées), utilisée pour la
+    /// détection de clip. `None` par défaut : les providers qui n'exposent pas
+    /// de description (index local, outil externe) ne fournissent rien.
+    async fn describe(&self, _candidate: &AudioCandidate) -> Option<String> {
+        None
+    }
 }
 
 /// Ensemble ordonné de providers ; l'ordre définit la priorité à score égal.
@@ -89,6 +104,20 @@ impl ProviderRegistry {
     /// candidat s'avère inexploitable (ex. MP3 sous le débit minimal exigé),
     /// sans relancer de recherche.
     pub async fn resolve_ranked(&self, target: &Track) -> Result<Vec<AudioCandidate>> {
+        self.resolve_ranked_with(target, false).await
+    }
+
+    /// Comme [`ProviderRegistry::resolve_ranked`], mais en ne retenant que des
+    /// **versions audio/musicales** (remplacement d'un clip).
+    pub async fn resolve_ranked_music(&self, target: &Track) -> Result<Vec<AudioCandidate>> {
+        self.resolve_ranked_with(target, true).await
+    }
+
+    async fn resolve_ranked_with(
+        &self,
+        target: &Track,
+        music_only: bool,
+    ) -> Result<Vec<AudioCandidate>> {
         let mut ranked: Vec<AudioCandidate> = Vec::new();
 
         for provider in &self.providers {
@@ -96,7 +125,12 @@ impl ProviderRegistry {
                 tracing::debug!(provider = provider.name(), "provider unavailable, skipped");
                 continue;
             }
-            match provider.resolve(target).await {
+            let resolved = if music_only {
+                provider.resolve_music(target).await
+            } else {
+                provider.resolve(target).await
+            };
+            match resolved {
                 Ok(candidates) => {
                     for mut candidate in candidates {
                         candidate.score = matcher::score(target, &candidate);
@@ -380,7 +414,7 @@ mod tests {
     #[test]
     fn resolves_program_from_explicit_path() {
         let dir = tempfile::tempdir().unwrap();
-        let tool = dir.path().join("p2m-outil-test");
+        let tool = dir.path().join("trackwee-outil-test");
         std::fs::write(&tool, b"#!/bin/sh\n").unwrap();
 
         assert_eq!(resolve_program(&tool.to_string_lossy()), Some(tool));
@@ -388,7 +422,7 @@ mod tests {
 
     #[test]
     fn unknown_program_is_not_resolved() {
-        assert!(resolve_program("p2m-outil-inexistant-xyz").is_none());
+        assert!(resolve_program("trackwee-outil-inexistant-xyz").is_none());
     }
 
     #[test]

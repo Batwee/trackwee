@@ -39,13 +39,13 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/spotidrop.exe" `
-            "dist/spotidrop-${{ matrix.target }}.exe"
+          Copy-Item "target/${{ matrix.target }}/release/trackwee.exe" `
+            "dist/trackwee-${{ matrix.target }}.exe"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: spotidrop-${{ matrix.target }}
+          name: trackwee-${{ matrix.target }}
           path: dist/*.exe
           if-no-files-found: error
 
@@ -73,19 +73,19 @@ jobs:
         run: |
           mkdir -p dist
           lipo -create \
-            target/aarch64-apple-darwin/release/spotidrop \
-            target/x86_64-apple-darwin/release/spotidrop \
-            -output dist/spotidrop-universal
-          chmod +x dist/spotidrop-universal
-          lipo -info dist/spotidrop-universal
+            target/aarch64-apple-darwin/release/trackwee \
+            target/x86_64-apple-darwin/release/trackwee \
+            -output dist/trackwee-universal
+          chmod +x dist/trackwee-universal
+          lipo -info dist/trackwee-universal
 
       - name: Build .app bundle
         run: |
           VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          APP="dist/SpotiDrop.app"
+          APP="dist/TrackWee.app"
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-          cp dist/spotidrop-universal "$APP/Contents/MacOS/SpotiDrop"
-          chmod +x "$APP/Contents/MacOS/SpotiDrop"
+          cp dist/trackwee-universal "$APP/Contents/MacOS/TrackWee"
+          chmod +x "$APP/Contents/MacOS/TrackWee"
           cp assets/icon.icns "$APP/Contents/Resources/icon.icns"
           cat > "$APP/Contents/Info.plist" <<PLIST
           <?xml version="1.0" encoding="UTF-8"?>
@@ -93,13 +93,13 @@ jobs:
           <plist version="1.0">
           <dict>
             <key>CFBundleName</key>
-            <string>SpotiDrop</string>
+            <string>TrackWee</string>
             <key>CFBundleDisplayName</key>
-            <string>SpotiDrop</string>
+            <string>TrackWee</string>
             <key>CFBundleExecutable</key>
-            <string>SpotiDrop</string>
+            <string>TrackWee</string>
             <key>CFBundleIdentifier</key>
-            <string>com.batwee.spotidrop</string>
+            <string>com.batwee.trackwee</string>
             <key>CFBundleVersion</key>
             <string>${VERSION}</string>
             <key>CFBundleShortVersionString</key>
@@ -122,13 +122,13 @@ jobs:
       - name: Zip .app
         run: |
           cd dist
-          zip -r --symlinks SpotiDrop-macos-universal.zip SpotiDrop.app
+          zip -r --symlinks "TrackWee-macos-universal.zip" "TrackWee.app"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: spotidrop-macos-universal
-          path: dist/SpotiDrop-macos-universal.zip
+          name: trackwee-macos-universal
+          path: "dist/TrackWee-macos-universal.zip"
           if-no-files-found: error
 
   release:
@@ -146,18 +146,18 @@ jobs:
 
       - name: Rename assets
         run: |
-          mv dist/spotidrop-x86_64-pc-windows-msvc.exe dist/SpotiDrop.exe
-          mv dist/spotidrop-aarch64-pc-windows-msvc.exe dist/SpotiDrop-arm64.exe
+          mv dist/trackwee-x86_64-pc-windows-msvc.exe "dist/TrackWee.exe"
+          mv dist/trackwee-aarch64-pc-windows-msvc.exe "dist/TrackWee-arm64.exe"
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/SpotiDrop.exe
-            dist/SpotiDrop-arm64.exe
-            dist/SpotiDrop-macos-universal.zip
+            dist/TrackWee.exe
+            dist/TrackWee-arm64.exe
+            dist/TrackWee-macos-universal.zip
           body: |
-            ### SpotiDrop v0.2.3
+            ### TrackWee v0.2.3
 
             Cette version met l'accent sur les **langues** et la **mémorisation de vos préférences**.
 
@@ -173,4 +173,4 @@ jobs:
             #### Rapport
             - `report.json` est maintenant écrit **à l'intérieur du dossier de la playlist** (et non plus à côté de celui-ci).
 
-            **Notes complètes** : https://github.com/Batwee/spotidrop/compare/v0.2.2...v0.2.3
+            **Notes complètes** : https://github.com/Batwee/trackwee/compare/v0.2.2...v0.2.3

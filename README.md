@@ -1,13 +1,13 @@
-# SpotiDrop
+# TrackWee
 
-**Windows:** [**download the latest SpotiDrop.exe**](https://github.com/Batwee/spotidrop/releases/latest/download/SpotiDrop.exe) — one click, no build required.
+**Windows:** [**download the latest TrackWee.exe**](https://github.com/Batwee/trackwee/releases/latest/download/TrackWee.exe) — one click, no build required.
 
-SpotiDrop is a small desktop app (Rust, single binary). Give it a **Spotify playlist
-URL** — or an [Exportify](https://exportify.net) **CSV export** — and it builds a
-clean audio folder: normalized file names, ID3v2 / Vorbis tags, embedded cover art
-and a JSON run report.
+TrackWee is a small desktop app (Rust, single binary). Give it a **Spotify playlist
+URL** (the default source) — or an [Exportify](https://exportify.net) **CSV export**,
+or a **YouTube playlist link** — and it builds a clean audio folder: normalized file
+names, ID3v2 / Vorbis tags, embedded cover art and a JSON run report.
 
-> **No DRM circumvention.** Spotify encrypts its streams. SpotiDrop never touches
+> **No DRM circumvention.** Spotify encrypts its streams. TrackWee never touches
 > that stream: it only reads public **metadata** (official API or CSV export), then
 > delegates audio retrieval to configurable *providers* (local library, `yt-dlp`, or
 > an external tool you supply).
@@ -16,15 +16,15 @@ and a JSON run report.
 
 | Platform | Status | Download |
 | --- | --- | --- |
-| **Windows** (x64) | ✅ Available | [SpotiDrop.exe](https://github.com/Batwee/spotidrop/releases/latest/download/SpotiDrop.exe) |
-| **Windows** (ARM64) | ✅ Available | [SpotiDrop-arm64.exe](https://github.com/Batwee/spotidrop/releases/latest/download/SpotiDrop-arm64.exe) |
-| **macOS** (Apple Silicon) | ✅ Available | [SpotiDrop-macos-universal.zip](https://github.com/Batwee/spotidrop/releases/latest/download/SpotiDrop-macos-universal.zip) |
+| **Windows** (x64) | ✅ Available | [TrackWee.exe](https://github.com/Batwee/trackwee/releases/latest/download/TrackWee.exe) |
+| **Windows** (ARM64) | ✅ Available | [TrackWee-arm64.exe](https://github.com/Batwee/trackwee/releases/latest/download/TrackWee-arm64.exe) |
+| **macOS** (Apple Silicon) | ✅ Available | [TrackWee-macos-universal.zip](https://github.com/Batwee/trackwee/releases/latest/download/TrackWee-macos-universal.zip) |
 | **Linux** | ⏳ Not released yet | — |
 
 The links above always point to the latest release, so a single click downloads the
 right build for your platform. The macOS build is a universal binary (Apple Silicon
 + Intel), but only **Apple Silicon** is confirmed — **Intel is not confirmed**. The
-macOS download is a `.zip` containing **SpotiDrop.app**: unzip it and drag the app
+macOS download is a `.zip` containing **TrackWee.app**: unzip it and drag the app
 into *Applications*. The app is not notarized, so macOS blocks the first launch: try
 to open it, click **Done** on the warning, then go to **System Settings → Privacy &
 Security**, scroll all the way down and click **Open Anyway**. You can also build
@@ -32,13 +32,15 @@ from source on any platform (see [Build](#build)).
 
 ## How it works
 
-1. **Metadata** (`spotify.rs`, `csv_source.rs`) — two input paths:
+1. **Metadata** (`spotify.rs`, `csv_source.rs`, `youtube.rs`) — three input paths:
    * the **official Spotify API** (*Client Credentials*): title, artists, album,
      track number, duration, ISRC, cover art (with a fallback to the public page —
      Open Graph tags + `__NEXT_DATA__` — when no credentials are set);
    * an **Exportify CSV export** (`--csv`), which needs no credentials and doubles
      as the test path: columns `Track Name`, `Artist Name(s)`, `Album Name`,
      `Duration (ms)`, `ISRC`, `Track URI`…
+   * a **YouTube playlist** (`--source youtube`), whose title, duration and cover art
+     are read through `yt-dlp` (`--flat-playlist --dump-single-json`).
 2. **Audio resolution** (`provider/`, `matcher.rs`, `query.rs`) — the
    `AudioSourceProvider` trait makes sources interchangeable. Candidates are ranked
    by a **match score** (title, artists, duration) that penalizes `remix`, `live`,
@@ -69,7 +71,7 @@ retries and clean cancellation.
 
 ```bash
 cargo build --release
-# binary: target/release/spotidrop(.exe)
+# binary: target/release/trackwee(.exe)
 ```
 
 ## GUI
@@ -77,13 +79,14 @@ cargo build --release
 Launch the binary **without** `--url` or `--csv`:
 
 ```bash
-spotidrop
+trackwee
 ```
 
-The dark, minimalist interface lets you enter a URL *or* pick an Exportify CSV file,
-then set the output folder, format, naming, layout, concurrency and the minimum
-score, follow live progress and cancel at any time. A demo playlist lets you try the
-UI without a network connection.
+The dark, minimalist interface (violet `#8B5CF6`) lets you pick the **source —
+Spotify (default) or YouTube** — then enter a URL *or* pick an Exportify CSV file,
+set the output folder, format, naming, layout, concurrency and the minimum score,
+follow live progress and cancel at any time. A demo playlist lets you try the UI
+without a network connection.
 
 ## CLI
 
@@ -91,13 +94,16 @@ Passing `--url` **or** `--csv` switches to automated (headless) mode:
 
 ```bash
 # Try it with an Exportify CSV export (no Spotify credentials required)
-spotidrop --csv "C:/Users/Admin/Desktop/guitar_live.csv" --out ./out --format wav
+trackwee --csv "C:/Users/Admin/Desktop/guitar_live.csv" --out ./out --format wav
 
-# From a Spotify URL
-spotidrop --url "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M" --out ./out
+# From a Spotify URL (default source)
+trackwee --url "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M" --out ./out
+
+# From a YouTube playlist
+trackwee --source youtube --url "https://www.youtube.com/playlist?list=…" --out ./out
 
 # Full control
-spotidrop \
+trackwee \
   --csv "playlist.csv" \
   --out "D:/Music" \
   --format flac \
@@ -110,6 +116,7 @@ spotidrop \
 | Option | Default | Description |
 | --- | --- | --- |
 | `-u, --url <URL>` | — | URL, `spotify:playlist:…` URI or ID. |
+| `--source <SOURCE>` | `spotify` | Metadata source: `spotify` (default) or `youtube`. |
 | `--csv <FILE>` | — | Exportify CSV export providing the metadata (takes priority over `--url`). |
 | `-o, --out <DIR>` | `./out` | Root folder; the playlist folder is created inside. |
 | `-f, --format <FORMAT>` | `mp3` | `mp3`, `flac`, `wav` or `original` (no transcoding: the extension follows the source). |
@@ -131,10 +138,10 @@ other codes on blocking errors.
 | --- | --- |
 | `SPOTIFY_CLIENT_ID` | Spotify application ID (official API). |
 | `SPOTIFY_CLIENT_SECRET` | Spotify application secret. |
-| `P2M_YTDLP` | `yt-dlp` binary (name or path). Default `yt-dlp`; an **empty** value disables the provider. |
-| `P2M_LOCAL_INDEX` | Folder of a local audio library to index (`local-index` provider). |
-| `P2M_EXTERNAL_SEARCH_CMD` | Search command for an external tool. |
-| `P2M_EXTERNAL_FETCH_CMD` | Fetch command for an external tool. |
+| `TRACKWEE_YTDLP` | `yt-dlp` binary (name or path). Default `yt-dlp`; an **empty** value disables the provider. |
+| `TRACKWEE_LOCAL_INDEX` | Folder of a local audio library to index (`local-index` provider). |
+| `TRACKWEE_EXTERNAL_SEARCH_CMD` | Search command for an external tool. |
+| `TRACKWEE_EXTERNAL_FETCH_CMD` | Fetch command for an external tool. |
 | `RUST_LOG` | Log level (e.g. `RUST_LOG=debug`). Default: `info`. |
 
 Without `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET`, the app falls back to public
@@ -159,15 +166,15 @@ pip install -U yt-dlp        # or winget install yt-dlp ; brew install yt-dlp ff
 winget install DenoLand.Deno # JS runtime required by yt-dlp for YouTube
 
 # Custom binary, or disabled provider:
-set P2M_YTDLP=C:\tools\yt-dlp.exe   # Windows
-set P2M_YTDLP=                      # disables the provider
+set TRACKWEE_YTDLP=C:\tools\yt-dlp.exe   # Windows
+set TRACKWEE_YTDLP=                      # disables the provider
 ```
 
 ### `local-index` — local library
 
 ```bash
-set P2M_LOCAL_INDEX=D:\Music          # Windows (cmd)
-export P2M_LOCAL_INDEX=~/Music        # macOS / Linux
+set TRACKWEE_LOCAL_INDEX=D:\Music          # Windows (cmd)
+export TRACKWEE_LOCAL_INDEX=~/Music        # macOS / Linux
 ```
 
 The folder is scanned recursively; existing tags build the candidates. Files are
@@ -190,8 +197,8 @@ Placeholders: `{title}`, `{artist}`, `{album}`, `{index}`, `{query}`, `{isrc}`
 (search); `{locator}`, `{out}`, `{ext}` (fetch).
 
 ```bash
-export P2M_EXTERNAL_SEARCH_CMD='my-tool search --q "{query}"'
-export P2M_EXTERNAL_FETCH_CMD='my-tool get --id {locator} --out {out}'
+export TRACKWEE_EXTERNAL_SEARCH_CMD='my-tool search --q "{query}"'
+export TRACKWEE_EXTERNAL_FETCH_CMD='my-tool get --id {locator} --out {out}'
 ```
 
 ## Output layout
@@ -227,7 +234,7 @@ The suite covers path sanitization, match scoring (`matcher`), tag writing
 This software is provided for **personal use**, on content you have the right to
 use. You are responsible for how you use it, for complying with the laws that
 apply to you and with the terms of service of any website or service you access
-with it. SpotiDrop ships without any content and does not endorse or encourage any
+with it. TrackWee ships without any content and does not endorse or encourage any
 use that breaks those terms or infringes third-party rights.
 
 ## Licence
@@ -238,10 +245,10 @@ GPL-3.0-or-later — see the project notice.
 
 ## Résumé (français)
 
-SpotiDrop est une petite application de bureau (Rust, un seul exécutable) : donnez
-l'**URL d'une playlist Spotify** — ou un **export CSV Exportify** — et elle construit
-un dossier audio propre : fichiers renommés, taggés (ID3v2 / Vorbis), pochette
-intégrée et rapport `report.json`.
+TrackWee est une petite application de bureau (Rust, un seul exécutable) : donnez
+l'**URL d'une playlist Spotify** (source par défaut), un **export CSV Exportify**, ou
+un **lien de playlist YouTube**, et elle construit un dossier audio propre : fichiers
+renommés, taggés (ID3v2 / Vorbis), pochette intégrée et rapport `report.json`.
 
 Aucun contournement de DRM : l'outil ne lit que des **métadonnées** publiques (API
 officielle Spotify ou export CSV) et délègue la récupération audio à des *providers*
@@ -253,7 +260,7 @@ live, reprise…), la piste est écrite mais marquée **incertaine**.
 Interfaces : graphique (sans `--url` ni `--csv`) ou ligne de commande. Sortie :
 un dossier par playlist, des pistes nommées `01 - Artiste - Titre.ext` et un
 `report.json`. Licence GPL-3.0-or-later. Le crate et l'exécutable s'appellent
-`spotidrop`.
+`trackwee`.
 
 Disponibilité : les exécutables Windows `.exe` et macOS (Apple Silicon) sont
 téléchargeables en un clic depuis la page **Releases** (voir le tableau

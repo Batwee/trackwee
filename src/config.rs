@@ -177,34 +177,34 @@ impl Credentials {
 /// Configuration des providers de source audio, lue depuis l'environnement.
 #[derive(Debug, Clone, Default)]
 pub struct ProviderConfig {
-    /// `P2M_LOCAL_INDEX` : dossier indexé localement (bibliothèque existante).
+    /// `TRACKWEE_LOCAL_INDEX` : dossier indexé localement (bibliothèque existante).
     pub local_index_dir: Option<PathBuf>,
-    /// `P2M_EXTERNAL_SEARCH_CMD` : commande imprimant `titre<TAB>artiste<TAB>durée_ms<TAB>locator`.
+    /// `TRACKWEE_EXTERNAL_SEARCH_CMD` : commande imprimant `titre<TAB>artiste<TAB>durée_ms<TAB>locator`.
     pub external_search_cmd: Option<String>,
-    /// `P2M_EXTERNAL_FETCH_CMD` : commande récupérant un `locator` vers `{out}`.
+    /// `TRACKWEE_EXTERNAL_FETCH_CMD` : commande récupérant un `locator` vers `{out}`.
     pub external_fetch_cmd: Option<String>,
-    /// `P2M_YTDLP` : binaire yt-dlp à utiliser (nom ou chemin). Par défaut
+    /// `TRACKWEE_YTDLP` : binaire yt-dlp à utiliser (nom ou chemin). Par défaut
     /// `yt-dlp` ; renseigner une valeur vide désactive le provider.
     pub yt_dlp_binary: Option<String>,
 }
 
-/// Nom de binaire yt-dlp recherché lorsque `P2M_YTDLP` est absent.
+/// Nom de binaire yt-dlp recherché lorsque `TRACKWEE_YTDLP` est absent.
 pub const DEFAULT_YT_DLP_BINARY: &str = "yt-dlp";
 
 impl ProviderConfig {
     pub fn from_env() -> Self {
         Self {
-            local_index_dir: std::env::var("P2M_LOCAL_INDEX")
+            local_index_dir: std::env::var("TRACKWEE_LOCAL_INDEX")
                 .ok()
                 .filter(|v| !v.trim().is_empty())
                 .map(PathBuf::from),
-            external_search_cmd: std::env::var("P2M_EXTERNAL_SEARCH_CMD")
+            external_search_cmd: std::env::var("TRACKWEE_EXTERNAL_SEARCH_CMD")
                 .ok()
                 .filter(|v| !v.trim().is_empty()),
-            external_fetch_cmd: std::env::var("P2M_EXTERNAL_FETCH_CMD")
+            external_fetch_cmd: std::env::var("TRACKWEE_EXTERNAL_FETCH_CMD")
                 .ok()
                 .filter(|v| !v.trim().is_empty()),
-            yt_dlp_binary: match std::env::var("P2M_YTDLP") {
+            yt_dlp_binary: match std::env::var("TRACKWEE_YTDLP") {
                 // Variable absente : on tente le binaire par défaut.
                 Err(_) => Some(DEFAULT_YT_DLP_BINARY.to_string()),
                 // Variable présente mais vide : provider volontairement désactivé.

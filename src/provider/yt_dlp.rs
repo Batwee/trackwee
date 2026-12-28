@@ -18,8 +18,8 @@
 //!
 //! Prérequis : `yt-dlp` — résolu depuis le `PATH` **complété** des dossiers
 //! d'installation usuels (`~/.local/bin`, Homebrew, Winget…), ou chemin explicite
-//! via `P2M_YTDLP` — et `ffmpeg` pour le ré-encodage (`--audio-format`).
-//! Désactivable en définissant `P2M_YTDLP` sur une chaîne vide.
+//! via `TRACKWEE_YTDLP` — et `ffmpeg` pour le ré-encodage (`--audio-format`).
+//! Désactivable en définissant `TRACKWEE_YTDLP` sur une chaîne vide.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -247,6 +247,40 @@ impl AudioSourceProvider for YtDlpProvider {
         }
 
         Ok(collected)
+    }
+
+    /// Remplacement d'un clip : on interroge **exclusivement** YouTube Music,
+    /// qui référence les versions audio/musicales du morceau.
+    async fn resolve_music(&self, track: &Track) -> Result<Vec<AudioCandidate>> {
+        let mut collected: Vec<AudioCandidate> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        self.collect_candidates(track, &mut collected, &mut seen, SearchBackend::Music)
+            .await?;
+        Ok(collected)
+    }
+
+    /// Récupère la description d'une vidéo via une requête de métadonnées
+    /// (`--dump-json --skip-download`), **sans télécharger** le média.
+    async fn describe(&self, candidate: &AudioCandidate) -> Option<String> {
+        let args = [
+            "--dump-json",
+            "--no-warnings",
+            "--ignore-errors",
+            "--skip-download",
+            "--no-playlist",
+            candidate.locator.as_str(),
+        ];
+        let output = run(&self.binary, &args, SEARCH_TIMEOUT).await.ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let line = stdout.lines().find(|line| !line.trim().is_empty())?;
+        let value: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+        value
+            .get("description")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
     }
 
     async fn fetch(&self, candidate: &AudioCandidate, destination: &Path) -> Result<()> {
@@ -504,7 +538,13 @@ fn extract_artists(value: &serde_json::Value) -> Vec<String> {
 ///
 /// L'enfant est tué si le délai expire ou si l'avenir est abandonné
 /// (`kill_on_drop`), ce qui évite de laisser un processus orphelin.
-async fn run(binary: &str, args: &[&str], timeout: Duration) -> Result<std::process::Output> {
+///
+/// Exposé au crate : [`crate::youtube`] s'en sert pour lister une playlist.
+pub(crate) async fn run(
+    binary: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<std::process::Output> {
     let mut command = Command::new(binary);
     command
         .args(args)
@@ -642,7 +682,7 @@ mod tests {
 
     #[tokio::test]
     async fn missing_binary_reports_unavailable() {
-        let result = YtDlpProvider::new("p2m-binaire-inexistant-xyz", OutputFormat::Mp3).await;
+        let result = YtDlpProvider::new("trackwee-binaire-inexistant-xyz", OutputFormat::Mp3).await;
         assert!(matches!(result, Err(Error::ProviderUnavailable(_))));
     }
 }

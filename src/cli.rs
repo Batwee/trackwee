@@ -1,8 +1,8 @@
 //! Interface en ligne de commande.
 //!
 //! Toutes les chaînes destinées à l'utilisateur sont regroupées ici et dans
-//! [`crate::ui`] : le crate `spotidrop` ne renvoie que des structures
-//! typées ([`spotidrop::Error`], [`spotidrop::report`]).
+//! [`crate::ui`] : le crate `trackwee` ne renvoie que des structures
+//! typées ([`trackwee::Error`], [`trackwee::report`]).
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -12,21 +12,22 @@ use clap::{Parser, ValueEnum};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use spotidrop::config::{
+use trackwee::config::{
     absolutize, Credentials, FolderLayout, NamingScheme, OutputFormat, PipelineConfig,
     ProviderConfig,
 };
-use spotidrop::csv_source;
-use spotidrop::pipeline::{Pipeline, PipelineEvent};
-use spotidrop::provider::registry_from_config;
-use spotidrop::report::ReportSummary;
-use spotidrop::spotify::SpotifyClient;
-use spotidrop::Error;
+use trackwee::csv_source;
+use trackwee::pipeline::{Pipeline, PipelineEvent};
+use trackwee::provider::registry_from_config;
+use trackwee::report::ReportSummary;
+use trackwee::spotify::SpotifyClient;
+use trackwee::youtube::YouTubeClient;
+use trackwee::Error;
 
 use crate::i18n::{
     tr, tr_fmt, CLI_HELP_ASCII, CLI_HELP_CONCURRENCY, CLI_HELP_CSV, CLI_HELP_FORMAT, CLI_HELP_LAYOUT,
     CLI_HELP_MIN_SCORE, CLI_HELP_NAMING, CLI_HELP_NO_COVER, CLI_HELP_OUT, CLI_HELP_OVERWRITE,
-    CLI_HELP_REJECT_UNCERTAIN, CLI_HELP_URL,
+    CLI_HELP_REJECT_UNCERTAIN, CLI_HELP_SOURCE, CLI_HELP_URL,
 };
 
 /// Message affiché lorsqu'aucune source audio n'est configurée.
@@ -34,20 +35,24 @@ pub const NO_PROVIDER_HELP: &str = "\
 Aucune source audio n'est configurée.
 
 Renseignez au moins une variable d'environnement :
-  • yt-dlp                   installé sur le PATH (ou P2M_YTDLP=<chemin>), ffmpeg requis
-  • P2M_LOCAL_INDEX          dossier d'une bibliothèque audio locale à indexer
-  • P2M_EXTERNAL_SEARCH_CMD  commande imprimant « titre<TAB>artiste<TAB>durée_ms<TAB>locator »
-  • P2M_EXTERNAL_FETCH_CMD   commande récupérant un locator vers {out} (placeholders : {locator}, {out}, {ext})
+  • yt-dlp                   installé sur le PATH (ou TRACKWEE_YTDLP=<chemin>), ffmpeg requis
+  • TRACKWEE_LOCAL_INDEX          dossier d'une bibliothèque audio locale à indexer
+  • TRACKWEE_EXTERNAL_SEARCH_CMD  commande imprimant « titre<TAB>artiste<TAB>durée_ms<TAB>locator »
+  • TRACKWEE_EXTERNAL_FETCH_CMD   commande récupérant un locator vers {out} (placeholders : {locator}, {out}, {ext})
 
 Le provider yt-dlp est activé par défaut : installez yt-dlp et ffmpeg pour
-télécharger l'audio ; définissez P2M_YTDLP= (vide) pour le désactiver.";
+télécharger l'audio ; définissez TRACKWEE_YTDLP= (vide) pour le désactiver.";
 
-/// Récupère les métadonnées d'une playlist Spotify et construit un dossier taggé.
+/// Récupère les métadonnées d'une playlist (Spotify par défaut, ou YouTube) et
+/// construit un dossier taggé.
 #[derive(Debug, Parser)]
-#[command(name = "spotidrop", version, about = crate::i18n::tr(crate::i18n::CLI_ABOUT))]
+#[command(name = "trackwee", version, about = crate::i18n::tr(crate::i18n::CLI_ABOUT))]
 pub struct Cli {
     #[arg(long, short = 'u', value_name = "URL", help = tr(CLI_HELP_URL))]
     pub url: Option<String>,
+
+    #[arg(long, value_enum, value_name = "SOURCE", help = tr(CLI_HELP_SOURCE))]
+    pub source: Option<SourceArg>,
 
     #[arg(long, value_name = "FILE", help = tr(CLI_HELP_CSV))]
     pub csv: Option<PathBuf>,
@@ -81,6 +86,23 @@ pub struct Cli {
 
     #[arg(long, help = tr(CLI_HELP_REJECT_UNCERTAIN))]
     pub reject_uncertain: bool,
+}
+
+/// Source des métadonnées de la playlist, exposée au CLI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SourceArg {
+    /// Spotify (API publique) — source par défaut.
+    #[value(name = "spotify")]
+    Spotify,
+    /// YouTube (métadonnées lues via yt-dlp).
+    #[value(name = "youtube")]
+    Youtube,
+}
+
+impl Default for SourceArg {
+    fn default() -> Self {
+        SourceArg::Spotify
+    }
 }
 
 /// Conteneur visé, exposé au CLI.
@@ -243,7 +265,8 @@ async fn run_async(cli: Cli) -> ExitCode {
     );
 
     // Chemin d'entrée : CSV Exportify prioritaire (test sans identifiants),
-    // sinon métadonnées Spotify via l'API publique.
+    // sinon métadonnées de la playlist depuis la source choisie (Spotify par
+    // défaut, ou YouTube).
     let playlist = if let Some(path) = cli.csv.clone() {
         match csv_source::read_file(&path) {
             Ok(playlist) => playlist,
@@ -251,6 +274,19 @@ async fn run_async(cli: Cli) -> ExitCode {
                 eprintln!(
                     "{}",
                     tr_fmt("Lecture du CSV impossible : {}", &[&describe_error(&error)])
+                );
+                return ExitCode::FAILURE;
+            }
+        }
+    } else if cli.source.unwrap_or_default() == SourceArg::Youtube {
+        let url = cli.url.clone().unwrap_or_default();
+        let client = YouTubeClient::from_env();
+        match client.fetch_playlist(&url).await {
+            Ok(playlist) => playlist,
+            Err(error) => {
+                eprintln!(
+                    "{}",
+                    tr_fmt("Récupération de la playlist impossible : {}", &[&describe_error(&error)])
                 );
                 return ExitCode::FAILURE;
             }
@@ -408,8 +444,8 @@ fn print_summary(summary: &ReportSummary) {
 }
 
 /// Libellé localisé d'un statut de piste.
-pub fn status_label(status: spotidrop::report::TrackStatus) -> &'static str {
-    use spotidrop::report::TrackStatus;
+pub fn status_label(status: trackwee::report::TrackStatus) -> &'static str {
+    use trackwee::report::TrackStatus;
     match status {
         TrackStatus::Success => tr("réussi"),
         TrackStatus::Uncertain => tr("incertain (source non officielle)"),
@@ -470,7 +506,7 @@ mod tests {
     #[test]
     fn parses_automation_arguments() {
         let cli = Cli::try_parse_from([
-            "spotidrop",
+            "trackwee",
             "--url",
             "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M",
             "--out",
@@ -497,14 +533,14 @@ mod tests {
 
     #[test]
     fn absent_url_selects_the_gui_path() {
-        let cli = Cli::try_parse_from(["spotidrop"]).expect("aucune option");
+        let cli = Cli::try_parse_from(["trackwee"]).expect("aucune option");
         assert!(cli.url.is_none());
     }
 
     #[test]
     fn parses_csv_source_argument() {
         let cli = Cli::try_parse_from([
-            "spotidrop",
+            "trackwee",
             "--csv",
             "guitar_live.csv",
             "--format",
@@ -519,7 +555,7 @@ mod tests {
 
     #[test]
     fn defaults_are_applied_when_options_are_missing() {
-        let cli = Cli::try_parse_from(["spotidrop", "--url", "abc"]).expect("url seule");
+        let cli = Cli::try_parse_from(["trackwee", "--url", "abc"]).expect("url seule");
         let config = cli.to_config();
         assert_eq!(config.format, OutputFormat::Mp3);
         assert_eq!(config.naming, NamingScheme::ArtistTitle);
@@ -529,7 +565,7 @@ mod tests {
 
     #[test]
     fn unknown_layout_is_rejected() {
-        let result = Cli::try_parse_from(["spotidrop", "--layout", "bogus"]);
+        let result = Cli::try_parse_from(["trackwee", "--layout", "bogus"]);
         assert!(result.is_err());
     }
 }

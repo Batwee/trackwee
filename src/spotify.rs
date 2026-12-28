@@ -22,7 +22,7 @@ use crate::models::{Playlist, Track};
 pub const TOKEN_ENDPOINT: &str = "https://accounts.spotify.com/api/token";
 pub const API_BASE: &str = "https://api.spotify.com/v1";
 pub const WEB_BASE: &str = "https://open.spotify.com/playlist";
-const USER_AGENT: &str = "spotidrop/0.1 (+https://github.com/Batwee/spotidrop)";
+const USER_AGENT: &str = "trackwee/0.1 (+https://github.com/Batwee/trackwee)";
 
 /// Extrait l'identifiant de playlist d'une URL, d'une URI ou d'un identifiant brut.
 pub fn extract_playlist_id(input: &str) -> Result<String> {
@@ -349,7 +349,7 @@ fn unix_now() -> u64 {
 }
 
 fn token_cache_path() -> Option<PathBuf> {
-    directories::ProjectDirs::from("io", "batwee", "spotidrop")
+    directories::ProjectDirs::from("io", "batwee", "trackwee")
         .map(|dirs| dirs.cache_dir().join("spotify-token.json"))
 }
 

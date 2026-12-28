@@ -100,9 +100,11 @@ pub fn os_lang() -> Lang {
 
 /// Description courte du programme (`--help`).
 pub const CLI_ABOUT: &str =
-    "Récupère une playlist Spotify et produit un dossier audio taggé, sans contournement de DRM.";
+    "Récupère une playlist Spotify (par défaut) ou YouTube et produit un dossier audio taggé, sans contournement de DRM.";
 pub const CLI_HELP_URL: &str =
     "URL, URI ou identifiant de la playlist. Sans cette option, l'interface graphique s'ouvre.";
+pub const CLI_HELP_SOURCE: &str =
+    "Source des métadonnées de la playlist : spotify (par défaut) ou youtube.";
 pub const CLI_HELP_CSV: &str =
     "Fichier CSV Exportify fournissant les métadonnées (remplace --url).";
 pub const CLI_HELP_OUT: &str = "Dossier racine de sortie (le dossier de la playlist y est créé).";
@@ -128,7 +130,7 @@ type Table = &'static [Entry];
 /// Table des traductions.
 ///
 /// Les chaînes à trous (`{}`) sont des gabarits destinés à [`tr_fmt`].
-/// Les lignes dont la clé française existe aussi dans `youdrop` y sont
+/// Les lignes dont la clé française existe aussi dans `trackwee` y sont
 /// reprises **à l'identique**, pour que les deux applications parlent d'une
 /// seule voix.
 static TABLE: Table = &[
@@ -576,11 +578,18 @@ static TABLE: Table = &[
     ),
     // ----- Textes de la ligne de commande -----
     (CLI_ABOUT, [
-        "Fetches a Spotify playlist and builds a tagged audio folder, without DRM circumvention.",
-        "Obtiene una lista de Spotify y crea una carpeta de audio etiquetada, sin eludir el DRM.",
-        "Ruft eine Spotify-Playlist ab und erstellt einen getaggten Audio-Ordner, ohne DRM-Umgehung.",
-        "Obtém uma playlist do Spotify e cria uma pasta de áudio etiquetada, sem contornar o DRM.",
-        "Recupera una playlist Spotify e crea una cartella audio con tag, senza aggirare il DRM.",
+        "Fetches a Spotify (default) or YouTube playlist and builds a tagged audio folder, without DRM circumvention.",
+        "Obtiene una lista de Spotify (por defecto) o YouTube y crea una carpeta de audio etiquetada, sin eludir el DRM.",
+        "Ruft eine Spotify- (Standard) oder YouTube-Playlist ab und erstellt einen getaggten Audio-Ordner, ohne DRM-Umgehung.",
+        "Obtém uma playlist do Spotify (predefinição) ou do YouTube e cria uma pasta de áudio etiquetada, sem contornar o DRM.",
+        "Recupera una playlist Spotify (predefinita) o YouTube e crea una cartella audio con tag, senza aggirare il DRM.",
+    ]),
+    (CLI_HELP_SOURCE, [
+        "Playlist metadata source: spotify (default) or youtube.",
+        "Origen de los metadatos de la lista: spotify (por defecto) o youtube.",
+        "Quelle der Playlist-Metadaten: spotify (Standard) oder youtube.",
+        "Origem dos metadados da playlist: spotify (predefinição) ou youtube.",
+        "Origine dei metadati della playlist: spotify (predefinita) o youtube.",
     ]),
     (CLI_HELP_URL, [
         "Playlist URL, URI or ID. Without this option, the graphical interface opens.",
@@ -667,11 +676,11 @@ static TABLE: Table = &[
         "Rifiuta le corrispondenze incerte invece di scaricarle.",
     ]),
     (NO_PROVIDER_HELP, [
-        "No audio source is configured.\n\nSet at least one environment variable:\n  • yt-dlp                   installed on the PATH (or P2M_YTDLP=<path>), ffmpeg required\n  • P2M_LOCAL_INDEX          folder of a local audio library to index\n  • P2M_EXTERNAL_SEARCH_CMD  command printing “title<TAB>artist<TAB>duration_ms<TAB>locator”\n  • P2M_EXTERNAL_FETCH_CMD   command fetching a locator to {out} (placeholders: {locator}, {out}, {ext})\n\nThe yt-dlp provider is enabled by default: install yt-dlp and ffmpeg to\ndownload the audio; set P2M_YTDLP= (empty) to disable it.",
-        "No hay ninguna fuente de audio configurada.\n\nDefine al menos una variable de entorno:\n  • yt-dlp                   instalado en el PATH (o P2M_YTDLP=<ruta>), se requiere ffmpeg\n  • P2M_LOCAL_INDEX          carpeta de una biblioteca de audio local que indexar\n  • P2M_EXTERNAL_SEARCH_CMD  comando que imprime «título<TAB>artista<TAB>duración_ms<TAB>locator»\n  • P2M_EXTERNAL_FETCH_CMD   comando que obtiene un locator hacia {out} (marcadores: {locator}, {out}, {ext})\n\nEl proveedor yt-dlp está activado por defecto: instala yt-dlp y ffmpeg para\ndescargar el audio; define P2M_YTDLP= (vacío) para desactivarlo.",
-        "Es ist keine Audioquelle konfiguriert.\n\nLegen Sie mindestens eine Umgebungsvariable fest:\n  • yt-dlp                   im PATH installiert (oder P2M_YTDLP=<Pfad>), ffmpeg erforderlich\n  • P2M_LOCAL_INDEX          Ordner einer zu indexierenden lokalen Audiobibliothek\n  • P2M_EXTERNAL_SEARCH_CMD  Befehl, der „Titel<TAB>Künstler<TAB>Dauer_ms<TAB>locator“ ausgibt\n  • P2M_EXTERNAL_FETCH_CMD   Befehl, der einen locator nach {out} holt (Platzhalter: {locator}, {out}, {ext})\n\nDer yt-dlp-Provider ist standardmäßig aktiviert: installieren Sie yt-dlp und\nffmpeg, um das Audio herunterzuladen; setzen Sie P2M_YTDLP= (leer) zum Deaktivieren.",
-        "Não está configurada nenhuma fonte de áudio.\n\nDefina pelo menos uma variável de ambiente:\n  • yt-dlp                   instalado no PATH (ou P2M_YTDLP=<caminho>), ffmpeg necessário\n  • P2M_LOCAL_INDEX          pasta de uma biblioteca de áudio local a indexar\n  • P2M_EXTERNAL_SEARCH_CMD  comando que imprime «título<TAB>artista<TAB>duração_ms<TAB>locator»\n  • P2M_EXTERNAL_FETCH_CMD   comando que obtém um locator para {out} (marcadores: {locator}, {out}, {ext})\n\nO fornecedor yt-dlp está ativado por predefinição: instale yt-dlp e ffmpeg para\ntransferir o áudio; defina P2M_YTDLP= (vazio) para o desativar.",
-        "Non è configurata alcuna sorgente audio.\n\nImposta almeno una variabile d'ambiente:\n  • yt-dlp                   installato nel PATH (o P2M_YTDLP=<percorso>), ffmpeg richiesto\n  • P2M_LOCAL_INDEX          cartella di una libreria audio locale da indicizzare\n  • P2M_EXTERNAL_SEARCH_CMD  comando che stampa «titolo<TAB>artista<TAB>durata_ms<TAB>locator»\n  • P2M_EXTERNAL_FETCH_CMD   comando che recupera un locator verso {out} (segnaposto: {locator}, {out}, {ext})\n\nIl provider yt-dlp è attivo per impostazione predefinita: installa yt-dlp e\nffmpeg per scaricare l'audio; imposta P2M_YTDLP= (vuoto) per disattivarlo.",
+        "No audio source is configured.\n\nSet at least one environment variable:\n  • yt-dlp                   installed on the PATH (or TRACKWEE_YTDLP=<path>), ffmpeg required\n  • TRACKWEE_LOCAL_INDEX          folder of a local audio library to index\n  • TRACKWEE_EXTERNAL_SEARCH_CMD  command printing “title<TAB>artist<TAB>duration_ms<TAB>locator”\n  • TRACKWEE_EXTERNAL_FETCH_CMD   command fetching a locator to {out} (placeholders: {locator}, {out}, {ext})\n\nThe yt-dlp provider is enabled by default: install yt-dlp and ffmpeg to\ndownload the audio; set TRACKWEE_YTDLP= (empty) to disable it.",
+        "No hay ninguna fuente de audio configurada.\n\nDefine al menos una variable de entorno:\n  • yt-dlp                   instalado en el PATH (o TRACKWEE_YTDLP=<ruta>), se requiere ffmpeg\n  • TRACKWEE_LOCAL_INDEX          carpeta de una biblioteca de audio local que indexar\n  • TRACKWEE_EXTERNAL_SEARCH_CMD  comando que imprime «título<TAB>artista<TAB>duración_ms<TAB>locator»\n  • TRACKWEE_EXTERNAL_FETCH_CMD   comando que obtiene un locator hacia {out} (marcadores: {locator}, {out}, {ext})\n\nEl proveedor yt-dlp está activado por defecto: instala yt-dlp y ffmpeg para\ndescargar el audio; define TRACKWEE_YTDLP= (vacío) para desactivarlo.",
+        "Es ist keine Audioquelle konfiguriert.\n\nLegen Sie mindestens eine Umgebungsvariable fest:\n  • yt-dlp                   im PATH installiert (oder TRACKWEE_YTDLP=<Pfad>), ffmpeg erforderlich\n  • TRACKWEE_LOCAL_INDEX          Ordner einer zu indexierenden lokalen Audiobibliothek\n  • TRACKWEE_EXTERNAL_SEARCH_CMD  Befehl, der „Titel<TAB>Künstler<TAB>Dauer_ms<TAB>locator“ ausgibt\n  • TRACKWEE_EXTERNAL_FETCH_CMD   Befehl, der einen locator nach {out} holt (Platzhalter: {locator}, {out}, {ext})\n\nDer yt-dlp-Provider ist standardmäßig aktiviert: installieren Sie yt-dlp und\nffmpeg, um das Audio herunterzuladen; setzen Sie TRACKWEE_YTDLP= (leer) zum Deaktivieren.",
+        "Não está configurada nenhuma fonte de áudio.\n\nDefina pelo menos uma variável de ambiente:\n  • yt-dlp                   instalado no PATH (ou TRACKWEE_YTDLP=<caminho>), ffmpeg necessário\n  • TRACKWEE_LOCAL_INDEX          pasta de uma biblioteca de áudio local a indexar\n  • TRACKWEE_EXTERNAL_SEARCH_CMD  comando que imprime «título<TAB>artista<TAB>duração_ms<TAB>locator»\n  • TRACKWEE_EXTERNAL_FETCH_CMD   comando que obtém um locator para {out} (marcadores: {locator}, {out}, {ext})\n\nO fornecedor yt-dlp está ativado por predefinição: instale yt-dlp e ffmpeg para\ntransferir o áudio; defina TRACKWEE_YTDLP= (vazio) para o desativar.",
+        "Non è configurata alcuna sorgente audio.\n\nImposta almeno una variabile d'ambiente:\n  • yt-dlp                   installato nel PATH (o TRACKWEE_YTDLP=<percorso>), ffmpeg richiesto\n  • TRACKWEE_LOCAL_INDEX          cartella di una libreria audio locale da indicizzare\n  • TRACKWEE_EXTERNAL_SEARCH_CMD  comando che stampa «titolo<TAB>artista<TAB>durata_ms<TAB>locator»\n  • TRACKWEE_EXTERNAL_FETCH_CMD   comando che recupera un locator verso {out} (segnaposto: {locator}, {out}, {ext})\n\nIl provider yt-dlp è attivo per impostazione predefinita: installa yt-dlp e\nffmpeg per scaricare l'audio; imposta TRACKWEE_YTDLP= (vuoto) per disattivarlo.",
     ]),
     (
         "Aucune source fournie : passez --url ou --csv, ou lancez l'interface graphique.",
@@ -1064,6 +1073,51 @@ static TABLE: Table = &[
             "Operação cancelada.",
             "Operazione annullata.",
         ],
+    ),
+    // ----- Sélection de la source (Spotify / YouTube) -----
+    (
+        "Source de la playlist",
+        [
+            "Playlist source",
+            "Origen de la lista",
+            "Playlist-Quelle",
+            "Origem da playlist",
+            "Origine della playlist",
+        ],
+    ),
+    (
+        "Collez le lien d'une playlist YouTube pour commencer.",
+        [
+            "Paste a YouTube playlist link to get started.",
+            "Pega un enlace de lista de YouTube para empezar.",
+            "Fügen Sie einen YouTube-Playlist-Link ein, um zu beginnen.",
+            "Cole um link de playlist do YouTube para começar.",
+            "Incolla un link di una playlist YouTube per iniziare.",
+        ],
+    ),
+    (
+        "Collez le lien d'une playlist YouTube ci-dessus",
+        [
+            "Paste a YouTube playlist link above",
+            "Pega arriba un enlace de lista de YouTube",
+            "Fügen Sie oben einen YouTube-Playlist-Link ein",
+            "Cole acima um link de playlist do YouTube",
+            "Incolla sopra un link di una playlist YouTube",
+        ],
+    ),
+    (
+        "Ex. https://www.youtube.com/playlist?list=… — titres, durées et miniatures récupérés via yt-dlp",
+        [
+            "E.g. https://www.youtube.com/playlist?list=… — titles, durations and thumbnails fetched via yt-dlp",
+            "Ej. https://www.youtube.com/playlist?list=… — títulos, duraciones y miniaturas obtenidos mediante yt-dlp",
+            "Z. B. https://www.youtube.com/playlist?list=… — Titel, Dauer und Miniaturen über yt-dlp abgerufen",
+            "Ex. https://www.youtube.com/playlist?list=… — títulos, durações e miniaturas obtidos via yt-dlp",
+            "Es. https://www.youtube.com/playlist?list=… — titoli, durate e miniature recuperati tramite yt-dlp",
+        ],
+    ),
+    (
+        "Ouvrir {}",
+        ["Open {}", "Abrir {}", "Öffnen {}", "Abrir {}", "Apri {}"],
     ),
 ];
 

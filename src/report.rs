@@ -48,6 +48,11 @@ pub struct TrackReport {
     pub title: String,
     pub artists: Vec<String>,
     pub status: TrackStatus,
+    /// `true` si la source retenue est un clip / une vidéo musicale (le titre ou
+    /// la description contient un marqueur de clip). Signale une version à
+    /// remplacer par un enregistrement purement audio.
+    #[serde(default)]
+    pub is_clip: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     #[serde(rename = "match_score", skip_serializing_if = "Option::is_none")]
@@ -71,6 +76,7 @@ impl TrackReport {
             title: title.to_string(),
             artists: artists.to_vec(),
             status: TrackStatus::Failed,
+            is_clip: false,
             provider: None,
             match_score: None,
             output_path: None,
@@ -87,6 +93,8 @@ pub struct ReportSummary {
     pub total: usize,
     pub success: usize,
     pub uncertain: usize,
+    /// Pistes récupérées mais dont la source est un clip (à remplacer).
+    pub clips: usize,
     pub failed: usize,
 }
 
@@ -101,6 +109,9 @@ impl ReportSummary {
                 TrackStatus::Success => summary.success += 1,
                 TrackStatus::Uncertain => summary.uncertain += 1,
                 TrackStatus::Failed => summary.failed += 1,
+            }
+            if track.is_clip {
+                summary.clips += 1;
             }
         }
         summary

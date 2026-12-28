@@ -22,9 +22,10 @@ pub struct Track {
     pub release_date: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cover_url: Option<String>,
-    /// Native identifier of the track in its source (Spotify track id or
-    /// CSV track URI). Populated by the metadata readers and kept for
-    /// traceability/debugging; the download pipeline does not consume it yet.
+    /// Native identifier of the track in its source (YouTube video id,
+    /// Spotify track id or CSV track URI). Populated by the metadata readers
+    /// and kept for traceability/debugging; the download pipeline does not
+    /// consume it yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_id: Option<String>,
 }

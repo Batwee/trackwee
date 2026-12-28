@@ -1,8 +1,8 @@
 //! Provider « outil externe » : délègue la recherche et la récupération à des
 //! commandes configurées par l'utilisateur.
 //!
-//! Deux gabarits sont attendus (variables d'environnement `P2M_EXTERNAL_SEARCH_CMD`
-//! et `P2M_EXTERNAL_FETCH_CMD`) :
+//! Deux gabarits sont attendus (variables d'environnement `TRACKWEE_EXTERNAL_SEARCH_CMD`
+//! et `TRACKWEE_EXTERNAL_FETCH_CMD`) :
 //!
 //! - **recherche** : doit imprimer une ligne par candidat, séparée par des
 //!   tabulations : `titre<TAB>artiste<TAB>durée_en_secondes_ou_ms<TAB>locator`
