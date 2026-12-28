@@ -2169,6 +2169,15 @@ fn configure_macos_window() {
 
 /// Décode l'icône embarquée en RGBA non prémultiplié `(largeur, hauteur, pixels)`.
 fn icon_rgba() -> Option<(usize, usize, Vec<u8>)> {
+    // Sur macOS, le Dock dessine l'image telle quelle, sans ajouter de marge.
+    // Il faut donc une icône déjà « rentrée » dans la zone sûre Apple (le visuel
+    // occupe ≈ 82 % du canevas, soit 840/1024, comme les icônes système), sinon
+    // elle paraît plus grosse que les autres. On embarque un PNG dédié — au même
+    // cadrage que le `.icns` du paquet. Windows et Linux conservent l'icône
+    // pleine (`icon.png`) : c'est leur convention.
+    #[cfg(target_os = "macos")]
+    const PNG: &[u8] = include_bytes!("../assets/icon-macos.png");
+    #[cfg(not(target_os = "macos"))]
     const PNG: &[u8] = include_bytes!("../assets/icon.png");
     let mut reader = png::Decoder::new(PNG).read_info().ok()?;
     let mut buffer = vec![0_u8; reader.output_buffer_size()];
