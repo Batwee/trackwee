@@ -149,6 +149,31 @@ static TABLE: Table = &[
         ["Language", "Idioma", "Sprache", "Idioma", "Lingua"],
     ),
     (
+        "Paramètres",
+        ["Settings", "Ajustes", "Einstellungen", "Configurações", "Impostazioni"],
+    ),
+    ("À propos", ["About", "Acerca de", "Über", "Sobre", "Informazioni"]),
+    (
+        "Voir sur GitHub",
+        [
+            "View on GitHub",
+            "Ver en GitHub",
+            "Auf GitHub ansehen",
+            "Ver no GitHub",
+            "Vedi su GitHub",
+        ],
+    ),
+    (
+        "Développé par Baptiste Garay (Montpellier — enseignant en informatique, développeur, maintenance informatique).",
+        [
+            "Developed by Baptiste Garay (Montpellier — computer science teacher, developer, IT maintenance).",
+            "Desarrollado por Baptiste Garay (Montpellier — profesor de informática, desarrollador, mantenimiento informático).",
+            "Entwickelt von Baptiste Garay (Montpellier — Informatiklehrer, Entwickler, IT-Wartung).",
+            "Desenvolvido por Baptiste Garay (Montpellier — professor de informática, programador, manutenção informática).",
+            "Sviluppato da Baptiste Garay (Montpellier — insegnante di informatica, sviluppatore, manutenzione informatica).",
+        ],
+    ),
+    (
         "Dossier de sortie",
         [
             "Output folder",

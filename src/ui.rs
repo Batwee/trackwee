@@ -60,6 +60,9 @@ const AMBER: Color32 = Color32::from_rgb(0xf5, 0xc0, 0x42);
 const SKY: Color32 = Color32::from_rgb(0x6c, 0xc7, 0xf5);
 const RED: Color32 = Color32::from_rgb(0xe8, 0x70, 0x64);
 
+/// Dépôt du projet, ouvert depuis la page « Paramètres ».
+const GITHUB_URL: &str = "https://github.com/Batwee/trackwee";
+
 /// Écart **uniforme** entre toutes les sections, ainsi qu'avec les bords de la
 /// fenêtre. La même valeur est employée partout : entre les blocs d'un panneau
 /// comme entre les panneaux eux-mêmes.
@@ -328,6 +331,8 @@ struct App {
     brand_height: f32,
     /// Demande de confirmation d'arrêt du téléchargement en cours.
     confirm_stop: bool,
+    /// Page « Paramètres » ouverte (langue, lien GitHub, crédits).
+    settings_open: bool,
 
     running: bool,
     playlist_label: String,
@@ -406,6 +411,7 @@ impl App {
             dropzone_hovered: false,
             brand_height: 0.0,
             confirm_stop: false,
+            settings_open: false,
             running: false,
             playlist_label: String::new(),
             total: 0,
@@ -864,6 +870,11 @@ impl App {
                 uniform_section_spacing(ui);
                 self.brand_card(ui);
                 self.settings_card(ui, ctx);
+                // Entrée vers la page « Paramètres » (langue, lien GitHub,
+                // crédits), placée sous les réglages d'export.
+                if styled_button(ui, tr("Paramètres"), GHOST_BUTTON, true).clicked() {
+                    self.settings_open = true;
+                }
             });
     }
 
@@ -902,23 +913,6 @@ impl App {
             );
             ui.add_space(8.0);
 
-            ui.label(RichText::new(tr("Langue")).size(11.0).color(MUTED));
-            egui::ComboBox::from_id_salt("language")
-                .width(ui.available_width())
-                .selected_text(current_lang().label())
-                .show_ui(ui, |ui| {
-                    for lang in Lang::ALL {
-                        if ui
-                            .selectable_label(current_lang() == lang, lang.label())
-                            .clicked()
-                        {
-                            set_lang(lang);
-                            changed = true;
-                        }
-                    }
-                });
-
-            ui.add_space(10.0);
             ui.label(RichText::new(tr("Dossier de sortie")).size(11.0).color(MUTED));
             ui.horizontal(|ui| {
                 // Le bouton est posé **en premier**, depuis la droite : le champ
@@ -1342,6 +1336,65 @@ impl App {
             });
     }
 
+    /// Page « Paramètres » : choix de la langue et accès au projet GitHub.
+    ///
+    /// Présentée comme une fenêtre modale, indépendante des réglages d'export de
+    /// la barre latérale. Le clic sur la croix de la fenêtre referme la page.
+    fn settings_page(&mut self, ctx: &egui::Context) {
+        if !self.settings_open {
+            return;
+        }
+        // Tout changement de langue est enregistré une seule fois, après le
+        // rendu : les réglages survivent ainsi au prochain lancement.
+        let mut changed = false;
+        let mut open = true;
+        egui::Window::new(tr("Paramètres"))
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .default_width(360.0)
+            .min_width(360.0)
+            .show(ctx, |ui| {
+                ui.label(RichText::new(tr("Langue")).size(11.0).color(MUTED));
+                egui::ComboBox::from_id_salt("language")
+                    .width(ui.available_width())
+                    .selected_text(current_lang().label())
+                    .show_ui(ui, |ui| {
+                        for lang in Lang::ALL {
+                            if ui
+                                .selectable_label(current_lang() == lang, lang.label())
+                                .clicked()
+                            {
+                                set_lang(lang);
+                                changed = true;
+                            }
+                        }
+                    });
+
+                ui.add_space(14.0);
+                ui.label(RichText::new(tr("À propos")).size(11.0).color(MUTED));
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new(tr(
+                        "Développé par Baptiste Garay (Montpellier — enseignant en informatique, développeur, maintenance informatique).",
+                    ))
+                    .size(12.0)
+                    .color(MUTED),
+                );
+                ui.add_space(12.0);
+                if styled_button(ui, tr("Voir sur GitHub"), PRIMARY_BUTTON, true).clicked() {
+                    open_url(GITHUB_URL);
+                }
+            });
+        if changed {
+            self.save_settings();
+        }
+        if !open {
+            self.settings_open = false;
+        }
+    }
+
     fn progress(&mut self, ui: &mut egui::Ui) {
         let total = self.total.max(self.rows.len());
         let done = self.done;
@@ -1703,6 +1756,7 @@ impl eframe::App for App {
 
         self.show_toast(ctx);
         self.confirm_stop_modal(ctx);
+        self.settings_page(ctx);
 
         if self.running {
             ctx.request_repaint_after(Duration::from_millis(120));
