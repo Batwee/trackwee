@@ -26,7 +26,7 @@ use trackwee::Error;
 
 use crate::i18n::{
     tr, tr_fmt, CLI_HELP_ASCII, CLI_HELP_CONCURRENCY, CLI_HELP_CSV, CLI_HELP_FORMAT, CLI_HELP_LAYOUT,
-    CLI_HELP_MIN_SCORE, CLI_HELP_NAMING, CLI_HELP_NO_COVER, CLI_HELP_OUT, CLI_HELP_OVERWRITE,
+    CLI_HELP_MIN_SCORE, CLI_HELP_NAMING, CLI_HELP_OUT, CLI_HELP_OVERWRITE,
     CLI_HELP_REJECT_UNCERTAIN, CLI_HELP_SOURCE, CLI_HELP_URL,
 };
 
@@ -74,9 +74,6 @@ pub struct Cli {
 
     #[arg(long, help = tr(CLI_HELP_ASCII))]
     pub ascii: bool,
-
-    #[arg(long, help = tr(CLI_HELP_NO_COVER))]
-    pub no_cover: bool,
 
     #[arg(long, help = tr(CLI_HELP_OVERWRITE))]
     pub overwrite: bool,
@@ -194,9 +191,6 @@ impl Cli {
         }
         if self.ascii {
             config.ascii_filenames = true;
-        }
-        if self.no_cover {
-            config.embed_cover = false;
         }
         if self.overwrite {
             config.overwrite = true;
@@ -560,7 +554,6 @@ mod tests {
         assert_eq!(config.format, OutputFormat::Mp3);
         assert_eq!(config.naming, NamingScheme::ArtistTitle);
         assert_eq!(config.layout, FolderLayout::Flat);
-        assert!(config.embed_cover);
     }
 
     #[test]

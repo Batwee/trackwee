@@ -39,8 +39,8 @@ from source on any platform (see [Build](#build)).
    * an **Exportify CSV export** (`--csv`), which needs no credentials and doubles
      as the test path: columns `Track Name`, `Artist Name(s)`, `Album Name`,
      `Duration (ms)`, `ISRC`, `Track URI`…
-   * a **YouTube playlist** (`--source youtube`), whose title, duration and cover art
-     are read through `yt-dlp` (`--flat-playlist --dump-single-json`).
+   * a **YouTube playlist** (`--source youtube`), whose title and duration are
+     read through `yt-dlp` (`--flat-playlist --dump-single-json`).
 2. **Audio resolution** (`provider/`, `matcher.rs`, `query.rs`) — the
    `AudioSourceProvider` trait makes sources interchangeable. Candidates are ranked
    by a **match score** (title, artists, duration) that penalizes `remix`, `live`,
@@ -49,7 +49,10 @@ from source on any platform (see [Build](#build)).
    file whose source is not official (clip, live, cover…) is written but marked
    **uncertain**.
 3. **Tags** (`tagger.rs`, `fs_organizer.rs`) — normalized renaming, ID3v2 / Vorbis
-   tags, cover art, then a `report.json`.
+   tags, embedded cover art, then a `report.json`. The cover art is always
+   embedded: it uses the track's official artwork (Spotify) when available,
+   otherwise the thumbnail of the **video actually downloaded**, cropped to a
+   square.
 
 Everything runs on a bounded pool (`tokio`) with rate limiting, exponential-backoff
 retries and clean cancellation.
@@ -124,7 +127,6 @@ trackwee \
 | `--naming <SCHEME>` | `index` | `index` (`01 - Artist - Title`) or `date` (`YYYYMMDD - Artist - Title`). |
 | `--layout <LAYOUT>` | `flat` | `flat`, `artist`, `album` or `artist-album`. |
 | `--ascii` | off | Transliterate file names to ASCII. |
-| `--no-cover` | off | Do not embed cover art. |
 | `--overwrite` | off | Overwrite existing files (otherwise they are skipped). |
 | `--min-score <SCORE>` | `0.75` | Score below which a match is reported as uncertain. |
 | `--reject-uncertain` | off | Reject uncertain matches instead of downloading them. |

@@ -92,7 +92,6 @@ pub struct PipelineConfig {
     pub rate_limit_per_sec: f32,
     /// Translittère les noms de fichiers en ASCII (portabilité).
     pub ascii_filenames: bool,
-    pub embed_cover: bool,
     /// Écrase les fichiers déjà présents.
     pub overwrite: bool,
     /// Sous ce score, la correspondance est signalée comme incertaine.
@@ -117,7 +116,6 @@ impl Default for PipelineConfig {
             max_retries: 2,
             rate_limit_per_sec: 10.0,
             ascii_filenames: false,
-            embed_cover: true,
             overwrite: false,
             min_match_score: 0.75,
             accept_uncertain: true,

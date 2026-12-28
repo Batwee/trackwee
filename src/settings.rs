@@ -30,8 +30,6 @@ pub struct Settings {
     pub format: Option<OutputFormat>,
     /// Nombre de pistes traitées simultanément.
     pub concurrency: Option<u32>,
-    /// Intégration de la pochette dans les fichiers.
-    pub embed_cover: Option<bool>,
     /// Langue choisie ; langue du système au premier lancement.
     pub lang: Option<Lang>,
 }
@@ -78,7 +76,6 @@ mod tests {
             out_dir: Some("/tmp/out".to_string()),
             format: Some(OutputFormat::Flac),
             concurrency: Some(4),
-            embed_cover: Some(false),
             lang: Some(Lang::Es),
         };
         let raw = serde_json::to_string(&settings).expect("sérialisation");
@@ -86,7 +83,6 @@ mod tests {
         assert_eq!(parsed.out_dir.as_deref(), Some("/tmp/out"));
         assert_eq!(parsed.format, Some(OutputFormat::Flac));
         assert_eq!(parsed.concurrency, Some(4));
-        assert_eq!(parsed.embed_cover, Some(false));
         assert_eq!(parsed.lang, Some(Lang::Es));
     }
 

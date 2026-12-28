@@ -74,6 +74,38 @@ fn is_playlist_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// Extrait l'identifiant de vidéo d'un lien YouTube (`…watch?v=ID`).
+///
+/// Accepte `youtube.com/watch?v=…`, `music.youtube.com/watch?v=…`,
+/// `youtu.be/…` et `youtube.com/shorts/…` ; renvoie `None` si aucun
+/// identifiant plausible n'est trouvé.
+pub fn video_id_from_url(url: &str) -> Option<String> {
+    // Paramètre `v=` (liens « watch » classiques et Music).
+    for segment in url.split(['?', '&', '#']) {
+        if let Some(value) = segment.strip_prefix("v=") {
+            let value = value.split(['/', '?', '&', '#']).next().unwrap_or(value).trim();
+            if is_video_id(value) {
+                return Some(value.to_string());
+            }
+        }
+    }
+    // Chemins courts : `youtu.be/ID` et `…/shorts/ID`.
+    let tail = url.split("/shorts/").nth(1).or_else(|| {
+        url.split("youtu.be/")
+            .nth(1)
+    })?;
+    let value = tail.split(['/', '?', '&', '#']).next().unwrap_or(tail).trim();
+    is_video_id(value).then(|| value.to_string())
+}
+
+/// `true` si la chaîne ressemble à un identifiant de vidéo YouTube.
+fn is_video_id(id: &str) -> bool {
+    (6..=20).contains(&id.len())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
 /// Client de lecture des métadonnées de playlist YouTube (via yt-dlp).
 #[derive(Debug, Clone)]
 pub struct YouTubeClient {
@@ -252,6 +284,27 @@ mod tests {
             "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M",
         ] {
             assert!(extract_playlist_id(input).is_err(), "entrée: {input}");
+        }
+    }
+
+    #[test]
+    fn extracts_video_id_from_watch_and_short_links() {
+        let id = "dQw4w9WgXcQ";
+        for url in [
+            format!("https://www.youtube.com/watch?v={id}"),
+            format!("https://www.youtube.com/watch?v={id}&list=PL1&index=2"),
+            format!("https://music.youtube.com/watch?v={id}"),
+            format!("https://youtu.be/{id}"),
+            format!("https://www.youtube.com/shorts/{id}"),
+        ] {
+            assert_eq!(video_id_from_url(&url).as_deref(), Some(id), "url: {url}");
+        }
+        for url in [
+            "https://www.youtube.com/playlist?list=PL123",
+            "https://example.com/watch?v=short",
+            "",
+        ] {
+            assert!(video_id_from_url(url).is_none(), "url: {url}");
         }
     }
 

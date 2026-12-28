@@ -27,6 +27,7 @@ use crate::models::{AudioCandidate, CoverArt, Playlist, Track};
 use crate::provider::ProviderRegistry;
 use crate::report::{FailureReason, Report, TrackReport, TrackStatus};
 use crate::tagger;
+use crate::youtube;
 
 /// Taille maximale acceptée pour une pochette téléchargée.
 pub const MAX_COVER_BYTES: usize = 8 * 1024 * 1024;
@@ -271,36 +272,78 @@ impl Inner {
         }
     }
 
-    /// Télécharge une pochette (échec silencieux : la pochette est optionnelle).
-    async fn load_cover_url(&self, url: Option<&str>) -> Option<CoverArt> {
-        if !self.config.embed_cover {
+    /// Télécharge une image distante (taille bornée). Échec silencieux : la
+    /// pochette ne doit jamais faire échouer une piste.
+    async fn fetch_image(&self, url: &str) -> Option<Vec<u8>> {
+        let response = self.http.get(url).send().await.ok()?;
+        if !response.status().is_success() {
+            debug!("pochette indisponible : {url}");
             return None;
         }
-        let url = url?;
-        match self.http.get(url).send().await {
-            Ok(response) if response.status().is_success() => {
-                let declared = response
-                    .headers()
-                    .get(reqwest::header::CONTENT_TYPE)
-                    .and_then(|value| value.to_str().ok())
-                    .map(str::to_string);
-                match response.bytes().await {
-                    Ok(bytes) if !bytes.is_empty() && bytes.len() <= MAX_COVER_BYTES => {
-                        let fallback = declared.unwrap_or_else(|| "image/jpeg".to_string());
-                        Some(CoverArt {
-                            mime: CoverArt::sniff_mime(&bytes, &fallback),
-                            data: bytes.to_vec(),
-                        })
-                    }
-                    _ => None,
-                }
-            }
-            _ => {
-                debug!("pochette indisponible");
-                None
+        let bytes = response.bytes().await.ok()?;
+        (!bytes.is_empty() && bytes.len() <= MAX_COVER_BYTES).then(|| bytes.to_vec())
+    }
+
+    /// Pochette officielle d'une piste (ex. l'illustration Spotify du titre).
+    ///
+    /// Le visuel est déjà carré côté plateforme : aucune retouche n'est
+    /// appliquée. Renvoie `None` si l'URL manque ou si le téléchargement échoue.
+    async fn load_cover_url(&self, url: Option<&str>) -> Option<CoverArt> {
+        let bytes = self.fetch_image(url?).await?;
+        Some(CoverArt {
+            mime: CoverArt::sniff_mime(&bytes, "image/jpeg"),
+            data: bytes,
+        })
+    }
+
+    /// Pochette de secours : la miniature **de la vidéo réellement
+    /// téléchargée**, recadrée en carré.
+    ///
+    /// Utilisée lorsque la piste ne fournit pas d'illustration officielle
+    /// (source YouTube, CSV…). La miniature servie par `i.ytimg.com` est au
+    /// format 16/9 : elle est rognée au centre pour donner un carré, comme une
+    /// pochette d'album.
+    async fn load_video_thumbnail(&self, video_id: &str) -> Option<CoverArt> {
+        // Qualité décroissante : `maxresdefault` (1280×720) n'existe pas pour
+        // toutes les vidéos et peut renvoyer une vignette minuscule de
+        // remplacement — on la rejette alors via `min_side`. `hqdefault`
+        // (480×360) est, lui, toujours présent.
+        for (name, min_side) in [("maxresdefault", 480u32), ("hqdefault", 0u32)] {
+            let url = format!("https://i.ytimg.com/vi/{video_id}/{name}.jpg");
+            let Some(bytes) = self.fetch_image(&url).await else {
+                continue;
+            };
+            if let Some(cover) = square_cover(&bytes, min_side) {
+                return Some(cover);
             }
         }
+        None
     }
+}
+
+/// Recadre une image en carré (rognage centré) et la ré-encode en JPEG.
+///
+/// `min_side` rejette les images dont le côté carré serait trop petit (vignette
+/// de remplacement YouTube). Renvoie `None` si l'image n'est pas décodable, trop
+/// petite ou si l'encodage échoue.
+fn square_cover(bytes: &[u8], min_side: u32) -> Option<CoverArt> {
+    let image = image::load_from_memory(bytes).ok()?;
+    let (width, height) = (image.width(), image.height());
+    let side = width.min(height);
+    if side == 0 || side < min_side {
+        return None;
+    }
+    let square = image
+        .crop_imm((width - side) / 2, (height - side) / 2, side, side)
+        .to_rgb8();
+    let mut data = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut data, 90)
+        .encode_image(&square)
+        .ok()?;
+    Some(CoverArt {
+        mime: "image/jpeg".to_string(),
+        data,
+    })
 }
 
 /// Traite une piste de bout en bout.
@@ -517,13 +560,20 @@ async fn process_track(
             path: destination.clone(),
         });
 
-        // 6. Tags + pochette intégrée, appliqués sur le fichier **publié** :
-        //    aucun renommage ensuite, la lecture reste possible pendant
-        //    l'écriture des tags (et le chemin exposé à l'UI ne change plus).
-        let cover = inner
-            .load_cover_url(track.cover_url.as_deref())
-            .await
-            .or_else(|| fallback_cover.cloned());
+        // 6. Tags + pochette, appliqués sur le fichier **publié** : aucun
+        //    renommage ensuite, la lecture reste possible pendant l'écriture des
+        //    tags (et le chemin exposé à l'UI ne change plus).
+        //
+        //    Pochette, par ordre de préférence : l'illustration officielle de la
+        //    piste (Spotify), sinon la miniature **de la vidéo réellement
+        //    téléchargée** recadrée en carré, sinon la pochette de la playlist.
+        let mut cover = inner.load_cover_url(track.cover_url.as_deref()).await;
+        if cover.is_none() {
+            if let Some(video_id) = youtube::video_id_from_url(&candidate.locator) {
+                cover = inner.load_video_thumbnail(&video_id).await;
+            }
+        }
+        let cover = cover.or_else(|| fallback_cover.cloned());
         let tagged = {
             let destination = destination.clone();
             let track = track.clone();
@@ -793,6 +843,29 @@ mod tests {
     use crate::config::{FolderLayout, NamingScheme};
     use crate::provider::AudioSourceProvider;
 
+    #[test]
+    fn square_cover_crops_a_wide_image_to_a_square() {
+        // Image 8×4 : le rognage centré doit produire un carré 4×4.
+        let source = image::RgbImage::from_fn(8, 4, |x, _| image::Rgb([(x * 30) as u8, 0, 0]));
+        let mut encoded = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut encoded)
+            .encode_image(&source)
+            .expect("encodage JPEG");
+
+        let cover = square_cover(&encoded, 0).expect("pochette carrée");
+        assert_eq!(cover.mime, "image/jpeg");
+        let decoded = image::load_from_memory(&cover.data).expect("JPEG valide");
+        assert_eq!((decoded.width(), decoded.height()), (4, 4));
+
+        // Une image dont le côté carré serait trop petit est rejetée.
+        assert!(square_cover(&encoded, 8).is_none());
+    }
+
+    #[test]
+    fn square_cover_rejects_non_images() {
+        assert!(square_cover(b"pas une image", 0).is_none());
+    }
+
     /// Provider déterministe : produit un MP3 de silence, sans aucun réseau.
     struct FixedProvider {
         name: &'static str,
@@ -879,7 +952,6 @@ mod tests {
             max_retries: 2,
             rate_limit_per_sec: 0.0,
             ascii_filenames: false,
-            embed_cover: false,
             overwrite: false,
             min_match_score: 0.75,
             accept_uncertain: true,

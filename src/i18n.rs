@@ -114,7 +114,6 @@ pub const CLI_HELP_CONCURRENCY: &str = "Nombre de pistes traitées simultanémen
 pub const CLI_HELP_NAMING: &str = "Schéma de nommage des fichiers.";
 pub const CLI_HELP_LAYOUT: &str = "Rangement en sous-dossiers.";
 pub const CLI_HELP_ASCII: &str = "Translittère les noms de fichiers en ASCII.";
-pub const CLI_HELP_NO_COVER: &str = "N'intègre pas la pochette dans les fichiers.";
 pub const CLI_HELP_OVERWRITE: &str = "Écrase les fichiers déjà présents.";
 pub const CLI_HELP_MIN_SCORE: &str =
     "Score de correspondance minimal (0.0 à 1.0) avant signalement.";
@@ -191,16 +190,6 @@ static TABLE: Table = &[
         ],
     ),
     ("Workers", ["Workers", "Workers", "Worker", "Workers", "Worker"]),
-    (
-        "Pochette intégrée",
-        [
-            "Embed cover art",
-            "Incrustar portada",
-            "Cover einbetten",
-            "Incorporar capa",
-            "Incorpora copertina",
-        ],
-    ),
     (
         "Accepter les incertains",
         [
@@ -646,13 +635,6 @@ static TABLE: Table = &[
         "Transkribiert Dateinamen in ASCII.",
         "Translitera os nomes de ficheiros para ASCII.",
         "Traslittera i nomi dei file in ASCII.",
-    ]),
-    (CLI_HELP_NO_COVER, [
-        "Does not embed the cover art in the files.",
-        "No incrusta la portada en los archivos.",
-        "Bettet das Cover nicht in die Dateien ein.",
-        "Não incorpora a capa nos ficheiros.",
-        "Non incorpora la copertina nei file.",
     ]),
     (CLI_HELP_OVERWRITE, [
         "Overwrites existing files.",

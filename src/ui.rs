@@ -314,7 +314,6 @@ struct App {
     /// Option « sans perte » (décochée par défaut : MP3 320 kbit/s).
     lossless: bool,
     concurrency: u32,
-    embed_cover: bool,
     min_score: f32,
     accept_uncertain: bool,
 
@@ -382,11 +381,6 @@ impl App {
                 .unwrap_or(config.normalized_concurrency() as u32)
                 .clamp(1, 8)
         };
-        let embed_cover = if initial.no_cover {
-            false
-        } else {
-            settings.embed_cover.unwrap_or(config.embed_cover)
-        };
         let (sender, receiver) = mpsc::unbounded_channel();
 
         let mut app = Self {
@@ -405,7 +399,6 @@ impl App {
             format,
             lossless: format != OutputFormat::Mp3,
             concurrency,
-            embed_cover,
             min_score: config.min_match_score,
             accept_uncertain: config.accept_uncertain,
             thumbnails: HashMap::new(),
@@ -450,7 +443,6 @@ impl App {
             naming: NamingScheme::ArtistTitle,
             layout: FolderLayout::Flat,
             concurrency: self.concurrency as usize,
-            embed_cover: self.embed_cover,
             min_match_score: self.min_score,
             accept_uncertain: self.accept_uncertain,
             ..Default::default()
@@ -466,7 +458,6 @@ impl App {
             out_dir: Some(self.out_dir.clone()),
             format: Some(self.format),
             concurrency: Some(self.concurrency),
-            embed_cover: Some(self.embed_cover),
             lang: Some(current_lang()),
         }
         .save();
@@ -1034,9 +1025,6 @@ impl App {
                 });
                 ui.add_space(4.0);
                 ui.add_enabled_ui(!self.running, |ui| {
-                    if ui.checkbox(&mut self.embed_cover, tr("Pochette intégrée")).changed() {
-                        changed = true;
-                    }
                     if ui
                         .checkbox(&mut self.accept_uncertain, tr("Accepter les incertains"))
                         .changed()
@@ -2696,11 +2684,7 @@ fn thumbnail_cell(
 
 /// Extrait l'identifiant de vidéo YouTube d'un lien (`…watch?v=ID`).
 fn youtube_video_id(url: &str) -> Option<String> {
-    let start = url.find("v=")? + 2;
-    let rest = &url[start..];
-    let end = rest.find(['&', '#']).unwrap_or(rest.len());
-    let id = &rest[..end];
-    (!id.is_empty()).then(|| id.to_string())
+    trackwee::youtube::video_id_from_url(url)
 }
 
 /// URL de la miniature d'une vidéo YouTube.
