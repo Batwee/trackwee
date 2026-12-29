@@ -17,6 +17,27 @@ use serde::{Deserialize, Serialize};
 use crate::i18n::Lang;
 use trackwee::config::OutputFormat;
 
+/// Playlist YouTube sauvegardée par l'utilisateur (lien + activation).
+///
+/// YouTube Sync n'a pas de compte à interroger : chaque playlist est retenue
+/// par son lien, et son dossier est associé via le registre de synchronisation
+/// (clé = identifiant de playlist). Le lien est conservé pour re-résoudre la
+/// playlist à tout moment (vérification des nouveautés).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct YouTubeSavedPlaylist {
+    /// Identifiant de playlist YouTube (paramètre `list=…`).
+    pub id: String,
+    /// Lien d'origine, tel que sauvegardé par l'utilisateur.
+    pub url: String,
+    /// Dernier nom résolu (via yt-dlp) ; vide tant que la playlist n'a pas été
+    /// vérifiée.
+    #[serde(default)]
+    pub name: String,
+    /// Synchronisation d'arrière-plan activée pour cette playlist.
+    #[serde(default)]
+    pub activated: bool,
+}
+
 /// Réglages que l'utilisateur retrouve d'un lancement à l'autre.
 ///
 /// Tous les champs sont optionnels : un champ absent du fichier conserve la
@@ -55,6 +76,9 @@ pub struct Settings {
     /// d'arrière-plan a été activée. Restaurés au lancement : une fois la liste
     /// du compte rechargée, leur statut « synchronisée » réapparaît.
     pub spotify_sync_activated: Option<Vec<String>>,
+    /// YouTube Sync — playlists sauvegardées par leur lien, avec leur état
+    /// d'activation de synchronisation d'arrière-plan.
+    pub youtube_sync_playlists: Option<Vec<YouTubeSavedPlaylist>>,
     /// Version (deux composantes, ex. « 1.3 ») d'une release GitHub déjà
     /// ignorée par l'utilisateur : la bannière de mise à jour ne réapparaîtra
     /// que pour une version strictement plus récente.
@@ -134,6 +158,12 @@ mod tests {
             spotify_api_created_at: Some(1_690_000_000),
             spotify_api_client_id: Some("client".to_string()),
             spotify_sync_activated: Some(vec!["playlist-a".to_string(), "playlist-b".to_string()]),
+            youtube_sync_playlists: Some(vec![YouTubeSavedPlaylist {
+                id: "PL123".to_string(),
+                url: "https://www.youtube.com/playlist?list=PL123".to_string(),
+                name: "Ma playlist".to_string(),
+                activated: true,
+            }]),
             latest_release_dismissed: Some("1.3".to_string()),
         };
         let raw = serde_json::to_string(&settings).expect("sérialisation");
@@ -153,6 +183,14 @@ mod tests {
             parsed.spotify_sync_activated.as_deref(),
             Some(["playlist-a".to_string(), "playlist-b".to_string()].as_slice())
         );
+        let youtube = parsed
+            .youtube_sync_playlists
+            .as_deref()
+            .expect("playlists YouTube");
+        assert_eq!(youtube.len(), 1);
+        assert_eq!(youtube[0].id, "PL123");
+        assert_eq!(youtube[0].name, "Ma playlist");
+        assert!(youtube[0].activated);
         assert_eq!(parsed.latest_release_dismissed.as_deref(), Some("1.3"));
     }
 

@@ -1669,6 +1669,112 @@ static TABLE: Table = &[
             "{} playlist selezionata/e",
         ],
     ),
+    // --- YouTube Sync (playlists sauvegardées par lien) ---
+    (
+        "Playlists YouTube sauvegardées",
+        [
+            "Saved YouTube playlists",
+            "Listas de YouTube guardadas",
+            "Gespeicherte YouTube-Playlists",
+            "Playlists do YouTube guardadas",
+            "Playlist YouTube salvate",
+        ],
+    ),
+    (
+        "Chaque playlist est retenue par son lien : TrackWee la vérifie et associe son dossier local. Ajoutez un lien, ouvrez la playlist, puis activez la synchronisation pour récupérer les nouveautés.",
+        [
+            "Each playlist is kept by its link: TrackWee checks it and links it to its local folder. Add a link, open the playlist, then enable sync to fetch new tracks.",
+            "Cada lista se conserva por su enlace: TrackWee la comprueba y la asocia a su carpeta local. Añade un enlace, abre la lista y luego activa la sincronización para obtener las novedades.",
+            "Jede Playlist wird über ihren Link gespeichert: TrackWee prüft sie und verknüpft sie mit ihrem lokalen Ordner. Füge einen Link hinzu, öffne die Playlist und aktiviere dann die Synchronisierung, um Neuerungen zu laden.",
+            "Cada playlist é mantida pelo seu link: o TrackWee verifica-a e associa-a à sua pasta local. Adicione um link, abra a playlist e ative a sincronização para obter as novidades.",
+            "Ogni playlist è conservata tramite il suo link: TrackWee la verifica e la associa alla sua cartella locale. Aggiungi un link, apri la playlist e poi attiva la sincronizzazione per recuperare le novità.",
+        ],
+    ),
+    (
+        "Les playlists synchronisées en arrière-plan sont surlignées : « Désactiver » les retire du menu et de la synchro automatique.",
+        [
+            "Playlists synced in the background are highlighted: “Disable” removes them from the menu and automatic sync.",
+            "Las listas sincronizadas en segundo plano aparecen resaltadas: «Desactivar» las quita del menú y de la sincronización automática.",
+            "Im Hintergrund synchronisierte Playlists sind hervorgehoben: „Deaktivieren“ entfernt sie aus dem Menü und der automatischen Synchronisierung.",
+            "As playlists sincronizadas em segundo plano estão realçadas: «Desativar» remove-as do menu e da sincronização automática.",
+            "Le playlist sincronizzate in background sono evidenziate: «Disattiva» le rimuove dal menu e dalla sincronizzazione automatica.",
+        ],
+    ),
+    (
+        "Aucune playlist enregistrée : collez un lien ci-dessus pour commencer.",
+        [
+            "No playlist saved: paste a link above to get started.",
+            "Ninguna lista guardada: pega un enlace arriba para empezar.",
+            "Keine Playlist gespeichert: Füge oben einen Link ein, um zu beginnen.",
+            "Nenhuma playlist guardada: cole um link acima para começar.",
+            "Nessuna playlist salvata: incolla un link qui sopra per iniziare.",
+        ],
+    ),
+    (
+        "Playlists YouTube sauvegardées par leur lien : ajoutez un lien, vérifiez, ouvrez puis activez la synchronisation d'arrière-plan.",
+        [
+            "YouTube playlists saved by their link: add a link, check it, open it, then enable background sync.",
+            "Listas de YouTube guardadas por su enlace: añade un enlace, verifícala, ábrela y luego activa la sincronización en segundo plano.",
+            "YouTube-Playlists über ihren Link gespeichert: Füge einen Link hinzu, prüfe ihn, öffne ihn und aktiviere dann die Hintergrund-Synchronisierung.",
+            "Playlists do YouTube guardadas pelo seu link: adicione um link, verifique-o, abra-o e depois ative a sincronização em segundo plano.",
+            "Playlist YouTube salvate tramite il loro link: aggiungi un link, verificalo, aprilo e poi attiva la sincronizzazione in background.",
+        ],
+    ),
+    ("Vérifier", ["Verify", "Verificar", "Überprüfen", "Verificar", "Verifica"]),
+    ("Vérification…", ["Checking…", "Comprobando…", "Wird überprüft…", "A verificar…", "Verifica…"]),
+    ("Ajouter", ["Add", "Añadir", "Hinzufügen", "Adicionar", "Aggiungi"]),
+    ("Retirer", ["Remove", "Quitar", "Entfernen", "Remover", "Rimuovi"]),
+    ("Désactiver", ["Disable", "Desactivar", "Deaktivieren", "Desativar", "Disattiva"]),
+    (
+        "● Synchronisation activée",
+        [
+            "● Sync enabled",
+            "● Sincronización activada",
+            "● Synchronisierung aktiviert",
+            "● Sincronização ativada",
+            "● Sincronizzazione attiva",
+        ],
+    ),
+    (
+        "« {} » : synchronisation d'arrière-plan désactivée.",
+        [
+            "“{}”: background sync disabled.",
+            "«{}»: sincronización en segundo plano desactivada.",
+            "„{}“: Hintergrund-Synchronisierung deaktiviert.",
+            "«{}»: sincronização em segundo plano desativada.",
+            "«{}»: sincronizzazione in background disattivata.",
+        ],
+    ),
+    (
+        "Lien de playlist YouTube invalide.",
+        [
+            "Invalid YouTube playlist link.",
+            "Enlace de lista de YouTube no válido.",
+            "Ungültiger YouTube-Playlist-Link.",
+            "Link de playlist do YouTube inválido.",
+            "Link playlist YouTube non valido.",
+        ],
+    ),
+    (
+        "Cette playlist est déjà enregistrée.",
+        [
+            "This playlist is already saved.",
+            "Esta lista ya está guardada.",
+            "Diese Playlist ist bereits gespeichert.",
+            "Esta playlist já está guardada.",
+            "Questa playlist è già salvata.",
+        ],
+    ),
+    (
+        "« {} » retirée de la liste — le dossier local et ses fichiers restent en place.",
+        [
+            "“{}” removed from the list — the local folder and its files stay in place.",
+            "«{}» eliminada de la lista — la carpeta local y sus archivos permanecen en su sitio.",
+            "„{}“ aus der Liste entfernt – der lokale Ordner und seine Dateien bleiben bestehen.",
+            "«{}» removida da lista — a pasta local e os seus ficheiros permanecem.",
+            "«{}» rimossa dall'elenco — la cartella locale e i suoi file restano.",
+        ],
+    ),
     // ----- Zone de notification / synchronisation en arrière-plan -----
     (
         "Synchroniser",

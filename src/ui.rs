@@ -37,7 +37,7 @@ use trackwee::youtube::YouTubeClient;
 
 use crate::cli::{describe_error, Cli, NO_PROVIDER_HELP};
 use crate::i18n::{current_lang, set_lang, tr, tr_fmt, Lang};
-use crate::settings::Settings;
+use crate::settings::{Settings, YouTubeSavedPlaylist};
 
 // ---------------------------------------------------------------------------
 // Palette (identique à la maquette HTML)
@@ -340,6 +340,10 @@ enum SourceKind {
     /// Spotify Sync : connexion BYO API en lecture seule, synchronisation des
     /// playlists du compte avec les dossiers locaux existants.
     SpotifySync,
+    /// YouTube Sync : playlists sauvegardées par leur lien, vérifiées via
+    /// yt-dlp et synchronisées avec un dossier local (mêmes garde-fous que
+    /// Spotify Sync).
+    YoutubeSync,
 }
 
 impl Default for SourceKind {
@@ -354,6 +358,7 @@ fn source_label(kind: SourceKind) -> &'static str {
         SourceKind::Spotify => "Spotify",
         SourceKind::Youtube => "YouTube",
         SourceKind::SpotifySync => "Spotify Sync",
+        SourceKind::YoutubeSync => "YouTube Sync",
     }
 }
 
@@ -500,6 +505,73 @@ impl SpotifySyncState {
     }
 }
 
+/// Données d'une playlist YouTube sauvegardée, calculées hors du fil
+/// d'interface (résolution du lien via yt-dlp + diff local).
+struct YoutubeSyncData {
+    /// Identifiant de playlist YouTube (clé du registre).
+    id: String,
+    /// Nom résolu (`None` si la résolution a échoué : l'ancien nom est conservé).
+    name: Option<String>,
+    /// Nombre total de titres dans la playlist (`0` en cas d'échec).
+    total: usize,
+    /// Nombre de fichiers audio déjà présents localement.
+    local_count: usize,
+    /// Le dossier de sortie de la playlist existe-t-il déjà ?
+    folder_exists: bool,
+    /// Erreur de résolution éventuelle (playlist privée, lien invalide, hors ligne…).
+    error: Option<String>,
+}
+
+/// Une playlist YouTube sauvegardée, enrichie de son état local.
+struct YoutubeSyncRow {
+    /// Identifiant de playlist YouTube (clé du registre et du tray).
+    id: String,
+    /// Lien sauvegardé, re-résolu à chaque vérification.
+    url: String,
+    /// Nom affiché (dernier résolu via yt-dlp ; l'identifiant en attendant).
+    name: String,
+    /// Nombre total de titres dans la playlist.
+    total: usize,
+    /// Nombre de fichiers audio déjà présents localement.
+    local_count: usize,
+    /// Le dossier de sortie de la playlist existe-t-il déjà ?
+    folder_exists: bool,
+    /// État du dossier déduit du registre (introuvable / déplacé).
+    folder_state: FolderState,
+    /// Synchronisation d'arrière-plan activée pour cette playlist.
+    activated: bool,
+    /// Résolution du lien (yt-dlp) en cours pour cette playlist.
+    checking: bool,
+    /// Dernière erreur de vérification propre à cette playlist.
+    error: Option<String>,
+}
+
+/// État de l'onglet « YouTube Sync » (playlists sauvegardées par lien).
+#[derive(Default)]
+struct YouTubeSyncState {
+    /// Lien saisi dans le champ « Ajouter une playlist ».
+    new_url: String,
+    /// Une vérification (résolution) est en cours.
+    loading: bool,
+    /// Erreur globale de la dernière opération.
+    error: Option<String>,
+    /// Playlists sauvegardées.
+    playlists: Vec<YoutubeSyncRow>,
+}
+
+/// Cible d'une passe de synchronisation d'arrière-plan (Spotify ou YouTube).
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+enum SyncTarget {
+    /// Playlist Spotify : résolue via l'API du compte.
+    Spotify(UserPlaylistInfo),
+    /// Playlist YouTube : résolue via son lien sauvegardé (yt-dlp).
+    YouTube {
+        id: String,
+        url: String,
+        name: String,
+    },
+}
+
 /// Messages remontés par le worker vers l'interface.
 enum WorkerMessage {
     /// Événement de progression du pipeline.
@@ -535,6 +607,10 @@ enum WorkerMessage {
     AuthFailed(String),
     /// Playlists du compte récupérées (métadonnées seules, lecture seule).
     SyncPlaylistsLoaded(Vec<SyncPlaylistData>),
+    /// Playlists YouTube sauvegardées vérifiées : nom, total et diff local.
+    YouTubePlaylistsResolved(Vec<YoutubeSyncData>),
+    /// Échec d'une opération YouTube Sync (ouverture, vérification globale).
+    YouTubeFailed(String),
     /// Une playlist a été ouverte : ses titres (présents et manquants) sont
     /// prêts à l'affichage, accompagnés de l'état du dossier et de l'entrée de
     /// registre à mémoriser (root_path, signature, inventaire des pistes).
@@ -624,6 +700,8 @@ struct App {
     release_dismissed: Option<String>,
     /// Onglet « Spotify Sync » : connexion BYO API et playlists du compte.
     spotify_sync: SpotifySyncState,
+    /// Onglet « YouTube Sync » : playlists sauvegardées par leur lien.
+    youtube_sync: YouTubeSyncState,
     /// Playlist Spotify Sync actuellement ouverte (`None` : liste des playlists).
     sync_open: Option<SyncOpen>,
     /// Registre de synchronisation (root_path, signature, inventaire) par
@@ -642,6 +720,9 @@ struct App {
     /// Les playlists du compte ont déjà été chargées automatiquement pour cette
     /// session (évite de relancer une requête à chaque affichage de l'onglet).
     sync_auto_loaded: bool,
+    /// Les playlists YouTube sauvegardées ont déjà été vérifiées automatiquement
+    /// pour cette session (évite un yt-dlp par lien à chaque affichage).
+    yt_auto_loaded: bool,
 
     /// Icône de zone de notification : maintient la synchronisation active
     /// lorsque la fenêtre est fermée.
@@ -657,7 +738,7 @@ struct App {
     tray_quit: bool,
     /// Playlists restant à synchroniser en arrière-plan, une à la fois.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    auto_sync: std::collections::VecDeque<UserPlaylistInfo>,
+    auto_sync: std::collections::VecDeque<SyncTarget>,
     /// Une synchronisation d'arrière-plan est en cours.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     auto_sync_busy: bool,
@@ -735,6 +816,34 @@ impl App {
             ..Default::default()
         };
 
+        // Playlists YouTube sauvegardées au lancement précédent : le lien est
+        // conservé, l'état local est recalculé à la première vérification.
+        let youtube_sync = YouTubeSyncState {
+            playlists: settings
+                .youtube_sync_playlists
+                .clone()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|saved| YoutubeSyncRow {
+                    name: if saved.name.is_empty() {
+                        saved.id.clone()
+                    } else {
+                        saved.name
+                    },
+                    id: saved.id,
+                    url: saved.url,
+                    total: 0,
+                    local_count: 0,
+                    folder_exists: false,
+                    folder_state: FolderState::New,
+                    activated: saved.activated,
+                    checking: false,
+                    error: None,
+                })
+                .collect(),
+            ..Default::default()
+        };
+
         let mut app = Self {
             runtime,
             url: initial.url.clone().unwrap_or_default(),
@@ -763,6 +872,7 @@ impl App {
             latest_release: None,
             release_dismissed: settings.latest_release_dismissed.clone(),
             spotify_sync,
+            youtube_sync,
             sync_open: None,
             ledger: SyncLedger::load(),
             current_output_dir: None,
@@ -771,6 +881,7 @@ impl App {
             markers_done: 0,
             markers_total: 0,
             sync_auto_loaded: false,
+            yt_auto_loaded: false,
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             tray: None,
             #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -902,6 +1013,18 @@ impl App {
             spotify_api_created_at: self.spotify_sync.api_created_at,
             spotify_api_client_id: self.spotify_sync.api_client_id.clone(),
             spotify_sync_activated,
+            youtube_sync_playlists: Some(
+                self.youtube_sync
+                    .playlists
+                    .iter()
+                    .map(|row| YouTubeSavedPlaylist {
+                        id: row.id.clone(),
+                        url: row.url.clone(),
+                        name: row.name.clone(),
+                        activated: row.activated,
+                    })
+                    .collect(),
+            ),
             latest_release_dismissed: self.release_dismissed.clone(),
         }
         .save();
@@ -999,12 +1122,14 @@ impl App {
             let url = self.url.trim().to_string();
             match self.source {
                 SourceKind::Youtube => PlaylistSource::Youtube(url),
-                SourceKind::Spotify | SourceKind::SpotifySync => PlaylistSource::Spotify(url),
+                SourceKind::Spotify | SourceKind::SpotifySync | SourceKind::YoutubeSync => {
+                    PlaylistSource::Spotify(url)
+                }
             }
         } else {
             let message = match self.source {
                 SourceKind::Youtube => tr("Collez le lien d'une playlist YouTube pour commencer."),
-                SourceKind::Spotify | SourceKind::SpotifySync => {
+                SourceKind::Spotify | SourceKind::SpotifySync | SourceKind::YoutubeSync => {
                     tr("Déposez un fichier CSV Exportify ou renseignez une URL Spotify.")
                 }
             };
@@ -1171,6 +1296,51 @@ impl App {
                         tr_fmt("{} playlist(s) récupérée(s).", &[&count]),
                     );
                 }
+                WorkerMessage::YouTubePlaylistsResolved(data) => {
+                    self.youtube_sync.loading = false;
+                    for entry in data {
+                        // Nom effectif : le nouveau, sinon celui déjà affiché
+                        // (une résolution en échec ne doit pas effacer le nom).
+                        let effective_name = entry.name.clone().or_else(|| {
+                            self.youtube_sync
+                                .playlists
+                                .iter()
+                                .find(|row| row.id == entry.id)
+                                .map(|row| row.name.clone())
+                        });
+                        let state = self.folder_state_for(
+                            &entry.id,
+                            effective_name.as_deref().unwrap_or_default(),
+                        );
+                        if let Some(row) = self
+                            .youtube_sync
+                            .playlists
+                            .iter_mut()
+                            .find(|row| row.id == entry.id)
+                        {
+                            row.checking = false;
+                            if let Some(name) = entry.name {
+                                row.name = name;
+                            }
+                            row.total = entry.total;
+                            row.local_count = entry.local_count;
+                            row.folder_exists = entry.folder_exists;
+                            row.error = entry.error;
+                            row.folder_state = state;
+                        }
+                    }
+                }
+                WorkerMessage::YouTubeFailed(message) => {
+                    self.youtube_sync.loading = false;
+                    for row in &mut self.youtube_sync.playlists {
+                        row.checking = false;
+                    }
+                    if let Some(open) = self.sync_open.as_mut() {
+                        open.loading = false;
+                    }
+                    self.youtube_sync.error = Some(message.clone());
+                    self.set_toast(ctx, message);
+                }
                 WorkerMessage::SyncPlaylistOpened {
                     name,
                     total,
@@ -1263,14 +1433,22 @@ impl App {
                     error,
                 } => {
                     self.auto_sync_busy = false;
-                    if let (Some(row), Some(local_count)) = (
-                        self.spotify_sync
+                    if let Some(local_count) = local_count {
+                        if let Some(row) = self
+                            .spotify_sync
                             .playlists
                             .iter_mut()
-                            .find(|row| row.info.id == id),
-                        local_count,
-                    ) {
-                        row.local_count = local_count;
+                            .find(|row| row.info.id == id)
+                        {
+                            row.local_count = local_count;
+                        } else if let Some(row) = self
+                            .youtube_sync
+                            .playlists
+                            .iter_mut()
+                            .find(|row| row.id == id)
+                        {
+                            row.local_count = local_count;
+                        }
                     }
                     if let Some(message) = error {
                         self.set_toast(ctx, message);
@@ -1757,6 +1935,19 @@ impl App {
             // automatiquement : la liste s'affiche sans passer par « Actualiser ».
             self.maybe_autoload_sync_playlists(ctx);
             self.spotify_sync_body(ui, ctx);
+            return;
+        }
+
+        // Onglet « YouTube Sync » : playlists sauvegardées par lien (mêmes vues
+        // et mêmes garde-fous que Spotify Sync : dossier lié, diff local,
+        // téléchargement des nouveautés, jamais de suppression automatique).
+        if self.source == SourceKind::YoutubeSync {
+            self.maybe_autoload_youtube_playlists(ctx);
+            if self.sync_open.is_some() {
+                self.spotify_sync_detail(ui, ctx);
+            } else {
+                self.youtube_sync_table(ui, ctx);
+            }
             return;
         }
 
@@ -2676,7 +2867,9 @@ impl App {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
             self.tray_activated.remove(&info.id);
-            self.auto_sync.retain(|queued| queued.id != info.id);
+            self.auto_sync.retain(|target| {
+                !matches!(target, SyncTarget::Spotify(queued) if queued.id == info.id)
+            });
             self.save_settings();
         }
         self.set_toast(
@@ -2686,6 +2879,462 @@ impl App {
                 &[&info.name],
             ),
         );
+    }
+
+    // ----- Onglet « YouTube Sync » ----------------------------------------
+
+    /// Vérifie les playlists YouTube sauvegardées à la **première** ouverture
+    /// de l'onglet : la liste s'affiche sans passer par « Vérifier ». Une seule
+    /// tentative par session (le bouton reste disponible pour forcer).
+    fn maybe_autoload_youtube_playlists(&mut self, ctx: &egui::Context) {
+        if self.yt_auto_loaded || self.youtube_sync.playlists.is_empty() {
+            return;
+        }
+        self.yt_auto_loaded = true;
+        if !self.youtube_sync.loading && !self.running {
+            self.refresh_youtube_playlists(ctx);
+        }
+    }
+
+    /// Résout chaque lien sauvegardé via yt-dlp : nom de la playlist, nombre de
+    /// titres et diff local. C'est la « vérification » qui repère les nouveautés.
+    fn refresh_youtube_playlists(&mut self, ctx: &egui::Context) {
+        if self.youtube_sync.loading || self.running {
+            return;
+        }
+        let entries: Vec<(String, String)> = self
+            .youtube_sync
+            .playlists
+            .iter()
+            .map(|row| (row.id.clone(), row.url.clone()))
+            .collect();
+        if entries.is_empty() {
+            return;
+        }
+        self.youtube_sync.loading = true;
+        self.youtube_sync.error = None;
+        for row in &mut self.youtube_sync.playlists {
+            row.checking = true;
+            row.error = None;
+        }
+
+        let config = self.build_config();
+        let root = config.out_dir.clone();
+        let ascii = config.ascii_filenames;
+        let extension = config.format.extension().unwrap_or("mp3").to_string();
+        let sender = self.sender.clone();
+        let ctx = ctx.clone();
+        self.runtime.spawn(async move {
+            let message = run_youtube_playlists(entries, root, ascii, extension).await;
+            let _ = sender.send(message);
+            ctx.request_repaint();
+        });
+    }
+
+    /// Ajoute une playlist YouTube à partir du lien saisi : l'identifiant est
+    /// extrait et sauvegardé, puis la playlist est aussitôt vérifiée (nom,
+    /// titres, diff local). Un lien déjà enregistré est simplement revérifié.
+    fn add_youtube_playlist(&mut self, ctx: &egui::Context) {
+        let url = self.youtube_sync.new_url.trim().to_string();
+        if url.is_empty() {
+            return;
+        }
+        let id = match trackwee::youtube::extract_playlist_id(&url) {
+            Ok(id) => id,
+            Err(_) => {
+                let message = tr("Lien de playlist YouTube invalide.").to_string();
+                self.youtube_sync.error = Some(message.clone());
+                self.set_toast(ctx, message);
+                return;
+            }
+        };
+        if self.youtube_sync.playlists.iter().any(|row| row.id == id) {
+            self.youtube_sync.new_url.clear();
+            self.set_toast(ctx, tr("Cette playlist est déjà enregistrée."));
+            self.refresh_youtube_playlists(ctx);
+            return;
+        }
+        self.youtube_sync.playlists.push(YoutubeSyncRow {
+            id: id.clone(),
+            url,
+            name: id,
+            total: 0,
+            local_count: 0,
+            folder_exists: false,
+            folder_state: FolderState::New,
+            activated: false,
+            checking: true,
+            error: None,
+        });
+        self.youtube_sync.new_url.clear();
+        self.save_settings();
+        self.refresh_youtube_playlists(ctx);
+    }
+
+    /// Retire une playlist sauvegardée de la liste (le dossier et ses fichiers
+    /// restent en place : jamais de suppression automatique).
+    fn remove_youtube_playlist(&mut self, ctx: &egui::Context, id: &str, name: &str) {
+        self.youtube_sync.playlists.retain(|row| row.id != id);
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        {
+            self.auto_sync.retain(|target| {
+                !matches!(target, SyncTarget::YouTube { id: other, .. } if other == id)
+            });
+        }
+        self.save_settings();
+        self.set_toast(
+            ctx,
+            tr_fmt(
+                "« {} » retirée de la liste — le dossier local et ses fichiers restent en place.",
+                &[&name],
+            ),
+        );
+    }
+
+    /// Ouvre une playlist YouTube sauvegardée : résout ses titres via yt-dlp et
+    /// calcule le diff local, puis bascule sur la vue détaillée. Aucun
+    /// téléchargement automatique — c'est le bouton « Télécharger » qui agit
+    /// (ou « Synchroniser », qui enchaîne).
+    fn open_youtube_playlist(&mut self, ctx: &egui::Context, id: &str) {
+        if self.running || self.sync_open.is_some() {
+            return;
+        }
+        let Some(row) = self.youtube_sync.playlists.iter().find(|row| row.id == id) else {
+            return;
+        };
+        let url = row.url.clone();
+        let name = row.name.clone();
+        let total = row.total;
+        let id = row.id.clone();
+
+        self.error = None;
+        self.rows.clear();
+        self.started.clear();
+        self.playlist = None;
+        self.playlist_label.clear();
+        self.total = 0;
+        self.done = 0;
+        self.summary = None;
+        self.current_output_dir = None;
+        self.sync_open = Some(SyncOpen {
+            id: id.clone(),
+            name: name.clone(),
+            total,
+            loading: true,
+            folder_state: FolderState::Ok,
+        });
+
+        // Entrée de registre existante : fournit `root_path` (dossier renommé)
+        // et la signature attendue (dossier déplacé) pour éviter de tout
+        // re-télécharger.
+        let config = self.build_config();
+        let existing = self.ledger.entry(&id).cloned();
+        let sender = self.sender.clone();
+        let ctx = ctx.clone();
+        self.runtime.spawn(async move {
+            let message = run_open_youtube_playlist(id, url, config, existing).await;
+            let _ = sender.send(message);
+            ctx.request_repaint();
+        });
+    }
+
+    /// Synchronise une playlist YouTube d'un seul geste : l'active pour
+    /// l'arrière-plan, l'ouvre puis télécharge aussitôt les titres manquants.
+    fn sync_youtube_playlist_now(&mut self, ctx: &egui::Context, id: &str) {
+        if self.running {
+            return;
+        }
+        if let Some(row) = self.youtube_sync.playlists.iter_mut().find(|row| row.id == id) {
+            row.activated = true;
+        }
+        self.save_settings();
+        self.source = SourceKind::YoutubeSync;
+        self.settings_open = false;
+        self.sync_open = None;
+        self.sync_autostart = true;
+        self.open_youtube_playlist(ctx, id);
+    }
+
+    /// Désactive la synchronisation d'arrière-plan d'une playlist YouTube :
+    /// elle quitte le menu de la zone de notification et la synchro
+    /// automatique (ses fichiers déjà téléchargés restent en place).
+    fn deactivate_youtube_playlist(&mut self, ctx: &egui::Context, id: &str, name: &str) {
+        if let Some(row) = self.youtube_sync.playlists.iter_mut().find(|row| row.id == id) {
+            row.activated = false;
+        }
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        {
+            self.auto_sync.retain(|target| {
+                !matches!(target, SyncTarget::YouTube { id: other, .. } if other == id)
+            });
+        }
+        self.save_settings();
+        self.set_toast(
+            ctx,
+            tr_fmt(
+                "« {} » : synchronisation d'arrière-plan désactivée.",
+                &[&name],
+            ),
+        );
+    }
+
+    /// Écran « liste des playlists YouTube » : champ d'ajout par lien, tableau
+    /// des playlists sauvegardées (vérification, ouverture, synchronisation).
+    /// Mêmes garde-fous que Spotify Sync (dossier lié au registre, diff local,
+    /// aucune suppression automatique).
+    fn youtube_sync_table(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let loading = self.youtube_sync.loading;
+        let running = self.running;
+        let mut verify = false;
+        let mut add = false;
+        // Actions différées : évite d'emprunter `self` pendant l'itération.
+        let mut open_playlist: Option<String> = None;
+        let mut sync_playlist: Option<String> = None;
+        let mut deactivate_playlist: Option<(String, String)> = None;
+        let mut remove_playlist: Option<(String, String)> = None;
+
+        // Ordre d'affichage : playlists activées en tête, puis par nombre de
+        // titres décroissant.
+        let mut order: Vec<usize> = (0..self.youtube_sync.playlists.len()).collect();
+        order.sort_by(|&a, &b| {
+            let left = &self.youtube_sync.playlists[a];
+            let right = &self.youtube_sync.playlists[b];
+            right
+                .activated
+                .cmp(&left.activated)
+                .then_with(|| right.total.cmp(&left.total))
+        });
+        let activated_rows: HashSet<usize> = order
+            .iter()
+            .enumerate()
+            .filter(|(_, &index)| self.youtube_sync.playlists[index].activated)
+            .map(|(position, _)| position + 1)
+            .collect();
+
+        section_frame()
+            .inner_margin(egui::Margin::same(16.0))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(tr("Playlists YouTube sauvegardées"))
+                            .size(14.0)
+                            .strong()
+                            .color(WHITE),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if styled_button(
+                            ui,
+                            tr("Vérifier"),
+                            GHOST_BUTTON,
+                            !loading && !running && !self.youtube_sync.playlists.is_empty(),
+                        )
+                        .clicked()
+                        {
+                            verify = true;
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(tr(
+                        "Chaque playlist est retenue par son lien : TrackWee la vérifie et associe son dossier local. Ajoutez un lien, ouvrez la playlist, puis activez la synchronisation pour récupérer les nouveautés.",
+                    ))
+                    .size(11.0)
+                    .color(MUTED),
+                );
+                ui.label(
+                    RichText::new(tr(
+                        "Les playlists synchronisées en arrière-plan sont surlignées : « Désactiver » les retire du menu et de la synchro automatique.",
+                    ))
+                    .size(11.0)
+                    .color(VIOLET_TEXT),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(tr(
+                        "Règle de synchronisation : l'état local (nombre et noms de fichiers, complétés par une signature) est comparé à la playlist. Un fichier téléchargé hors du flux géré, ou non reconnu comme déjà présent, peut être re-téléchargé ; les fichiers locaux absents de la playlist restent « Local / Hors sync » et ne sont jamais supprimés automatiquement.",
+                    ))
+                    .size(11.0)
+                    .color(MUTED),
+                );
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.add_enabled(
+                        !running,
+                        egui::TextEdit::singleline(&mut self.youtube_sync.new_url)
+                            .hint_text("https://www.youtube.com/playlist?list=…")
+                            .desired_width(ui.available_width() - 96.0)
+                            .font(egui::TextStyle::Small),
+                    );
+                    if styled_button(ui, tr("Ajouter"), PRIMARY_BUTTON, !running).clicked() {
+                        add = true;
+                    }
+                });
+
+                if let Some(error) = self.youtube_sync.error.clone() {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(error).size(11.0).color(RED));
+                }
+
+                ui.add_space(10.0);
+                if self.youtube_sync.playlists.is_empty() {
+                    ui.label(
+                        RichText::new(tr(
+                            "Aucune playlist enregistrée : collez un lien ci-dessus pour commencer.",
+                        ))
+                        .size(12.0)
+                        .color(MUTED),
+                    );
+                    return;
+                }
+
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let row_colors = activated_rows.clone();
+                        egui::Grid::new("youtube_sync_playlists")
+                            .num_columns(6)
+                            .min_col_width(24.0)
+                            .spacing([8.0, 8.0])
+                            .with_row_color(move |row, style| {
+                                if row_colors.contains(&row) {
+                                    Some(VIOLET.gamma_multiply(0.18))
+                                } else if row % 2 == 1 {
+                                    Some(style.visuals.faint_bg_color)
+                                } else {
+                                    None
+                                }
+                            })
+                            .show(ui, |ui| {
+                                header_label(ui, tr("PLAYLIST"));
+                                header_label(ui, tr("TITRES"));
+                                header_label(ui, tr("EN LOCAL"));
+                                header_label(ui, "");
+                                header_label(ui, "");
+                                header_label(ui, "");
+                                ui.end_row();
+
+                                for &index in &order {
+                                    let row = &self.youtube_sync.playlists[index];
+                                    let is_active = row.activated;
+                                    ui.vertical(|ui| {
+                                        ui.add_sized(
+                                            [220.0, 18.0],
+                                            egui::Label::new(
+                                                RichText::new(&row.name)
+                                                    .color(if is_active { VIOLET_TEXT } else { WHITE })
+                                                    .size(13.0),
+                                            )
+                                            .truncate(),
+                                        );
+                                        if is_active {
+                                            ui.label(
+                                                RichText::new(tr("● Synchronisation activée"))
+                                                    .size(10.0)
+                                                    .color(VIOLET_TEXT),
+                                            );
+                                        } else if row.checking {
+                                            ui.label(
+                                                RichText::new(tr("Vérification…"))
+                                                    .size(10.0)
+                                                    .color(MUTED),
+                                            );
+                                        } else if let Some(error) = &row.error {
+                                            ui.add_sized(
+                                                [220.0, 14.0],
+                                                egui::Label::new(
+                                                    RichText::new(error).size(10.0).color(AMBER),
+                                                )
+                                                .truncate(),
+                                            );
+                                        } else {
+                                            let (status, color) = match row.folder_state {
+                                                FolderState::Missing => {
+                                                    (tr("Dossier introuvable"), AMBER)
+                                                }
+                                                FolderState::Relocated => {
+                                                    (tr("Dossier renommé"), SKY)
+                                                }
+                                                _ if row.folder_exists => {
+                                                    (tr("Dossier existant"), MUTED)
+                                                }
+                                                _ => (tr("Nouveau dossier"), VIOLET_TEXT),
+                                            };
+                                            ui.label(RichText::new(status).size(10.0).color(color));
+                                        }
+                                    });
+                                    ui.label(
+                                        RichText::new(row.total.to_string())
+                                            .size(12.0)
+                                            .color(MUTED),
+                                    );
+                                    ui.label(
+                                        RichText::new(row.local_count.to_string())
+                                            .size(12.0)
+                                            .color(MUTED),
+                                    );
+                                    if styled_button(
+                                        ui,
+                                        tr("Ouvrir"),
+                                        GHOST_BUTTON,
+                                        !loading && !running,
+                                    )
+                                    .clicked()
+                                    {
+                                        open_playlist = Some(row.id.clone());
+                                    }
+                                    if is_active {
+                                        if styled_button(
+                                            ui,
+                                            tr("Désactiver"),
+                                            danger_button(),
+                                            !loading && !running,
+                                        )
+                                        .clicked()
+                                        {
+                                            deactivate_playlist =
+                                                Some((row.id.clone(), row.name.clone()));
+                                        }
+                                    } else if styled_button(
+                                        ui,
+                                        tr("Synchroniser"),
+                                        PRIMARY_BUTTON,
+                                        !loading && !running,
+                                    )
+                                    .clicked()
+                                    {
+                                        sync_playlist = Some(row.id.clone());
+                                    }
+                                    if styled_button(ui, tr("Retirer"), GHOST_BUTTON, !loading && !running)
+                                        .clicked()
+                                    {
+                                        remove_playlist = Some((row.id.clone(), row.name.clone()));
+                                    }
+                                    ui.end_row();
+                                }
+                            });
+                    });
+            });
+
+        if verify {
+            self.refresh_youtube_playlists(ctx);
+        }
+        if add {
+            self.add_youtube_playlist(ctx);
+        }
+        if let Some(id) = open_playlist {
+            self.open_youtube_playlist(ctx, &id);
+        }
+        if let Some(id) = sync_playlist {
+            self.sync_youtube_playlist_now(ctx, &id);
+        }
+        if let Some((id, name)) = deactivate_playlist {
+            self.deactivate_youtube_playlist(ctx, &id, &name);
+        }
+        if let Some((id, name)) = remove_playlist {
+            self.remove_youtube_playlist(ctx, &id, &name);
+        }
     }
 
     // ----- Zone de notification ------------------------------------------
@@ -2718,17 +3367,22 @@ impl App {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
                 crate::tray::TrayCommand::OpenPlaylist(id) => {
+                    self.show_window(ctx);
+                    self.settings_open = false;
                     if let Some(info) = self.playlist_info(&id) {
-                        self.show_window(ctx);
                         self.source = SourceKind::SpotifySync;
-                        self.settings_open = false;
                         self.open_sync_playlist(ctx, info);
+                    } else if self.youtube_sync.playlists.iter().any(|row| row.id == id) {
+                        self.source = SourceKind::YoutubeSync;
+                        self.open_youtube_playlist(ctx, &id);
                     }
                 }
                 crate::tray::TrayCommand::SyncPlaylist(id) => {
+                    self.show_window(ctx);
                     if let Some(info) = self.playlist_info(&id) {
-                        self.show_window(ctx);
                         self.sync_playlist_now(ctx, info);
+                    } else if self.youtube_sync.playlists.iter().any(|row| row.id == id) {
+                        self.sync_youtube_playlist_now(ctx, &id);
                     }
                 }
                 crate::tray::TrayCommand::SyncAll => {
@@ -2737,6 +3391,7 @@ impl App {
                 }
                 crate::tray::TrayCommand::Refresh => {
                     self.refresh_sync_playlists(ctx);
+                    self.refresh_youtube_playlists(ctx);
                 }
                 crate::tray::TrayCommand::ViewRelease => {
                     open_url(GITHUB_URL);
@@ -2811,6 +3466,18 @@ impl App {
                 local: row.local_count,
                 total: row.info.track_count as usize,
             })
+            .chain(
+                self.youtube_sync
+                    .playlists
+                    .iter()
+                    .filter(|row| row.activated)
+                    .map(|row| crate::tray::TrayPlaylist {
+                        id: row.id.clone(),
+                        name: row.name.clone(),
+                        local: row.local_count,
+                        total: row.total,
+                    }),
+            )
             .collect();
         let syncing = self.running || self.auto_sync_busy;
         // Indicateur « Voir la release » : seule une version plus récente non
@@ -2838,20 +3505,29 @@ impl App {
         self.tray_signature = Some(signature);
     }
 
-    /// Met les playlists **activées** en file de synchronisation (toutes les
-    /// 6 heures, ou à la demande depuis le menu du tray).
+    /// Met les playlists **activées** (Spotify et YouTube) en file de
+    /// synchronisation (toutes les 6 heures, ou à la demande depuis le menu du
+    /// tray).
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn start_auto_sync(&mut self, ctx: &egui::Context) {
-        if !self.spotify_sync.is_connected() {
-            return;
+        let mut targets: std::collections::VecDeque<SyncTarget> = std::collections::VecDeque::new();
+        if self.spotify_sync.is_connected() {
+            for row in &self.spotify_sync.playlists {
+                if self.tray_activated.contains(&row.info.id) {
+                    targets.push_back(SyncTarget::Spotify(row.info.clone()));
+                }
+            }
         }
-        self.auto_sync = self
-            .spotify_sync
-            .playlists
-            .iter()
-            .filter(|row| self.tray_activated.contains(&row.info.id))
-            .map(|row| row.info.clone())
-            .collect();
+        for row in &self.youtube_sync.playlists {
+            if row.activated {
+                targets.push_back(SyncTarget::YouTube {
+                    id: row.id.clone(),
+                    url: row.url.clone(),
+                    name: row.name.clone(),
+                });
+            }
+        }
+        self.auto_sync = targets;
         if self.auto_sync.is_empty() {
             return;
         }
@@ -2864,23 +3540,38 @@ impl App {
         if self.auto_sync_busy || self.running {
             return;
         }
-        let Some(info) = self.auto_sync.pop_front() else {
+        let Some(target) = self.auto_sync.pop_front() else {
             return;
         };
         self.auto_sync_busy = true;
 
-        let creds = self.spotify_sync.credentials();
         let config = self.build_config();
-        // Entrée de registre : fournit le dossier réel (`root_path`). Un dossier
-        // mémorisé introuvable met la passe en pause (aucun re-téléchargement).
-        let existing = self.ledger.entry(&info.id).cloned();
         let sender = self.sender.clone();
         let ctx = ctx.clone();
-        self.runtime.spawn(async move {
-            let message = run_auto_sync(info, creds, config, existing, sender.clone()).await;
-            let _ = sender.send(message);
-            ctx.request_repaint();
-        });
+        match target {
+            SyncTarget::Spotify(info) => {
+                let creds = self.spotify_sync.credentials();
+                // Entrée de registre : fournit le dossier réel (`root_path`). Un
+                // dossier mémorisé introuvable met la passe en pause (aucun
+                // re-téléchargement).
+                let existing = self.ledger.entry(&info.id).cloned();
+                self.runtime.spawn(async move {
+                    let message =
+                        run_auto_sync(info, creds, config, existing, sender.clone()).await;
+                    let _ = sender.send(message);
+                    ctx.request_repaint();
+                });
+            }
+            SyncTarget::YouTube { id, url, name } => {
+                let existing = self.ledger.entry(&id).cloned();
+                self.runtime.spawn(async move {
+                    let message =
+                        run_auto_sync_youtube(id, name, url, config, existing).await;
+                    let _ = sender.send(message);
+                    ctx.request_repaint();
+                });
+            }
+        }
     }
 
     fn exportify_step(&mut self, ui: &mut egui::Ui) {
@@ -2911,13 +3602,18 @@ impl App {
                             SourceKind::SpotifySync => tr(
                                 "Connectez votre propre application Spotify : lecture seule de vos playlists. Aucun téléchargement ne passe par l'API Spotify.",
                             ),
+                            SourceKind::YoutubeSync => tr(
+                                "Playlists YouTube sauvegardées par leur lien : ajoutez un lien, vérifiez, ouvrez puis activez la synchronisation d'arrière-plan.",
+                            ),
                         };
                         ui.label(RichText::new(hint).size(12.0).color(MUTED));
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        // Sélecteur segmenté : Spotify (par défaut), YouTube ou Spotify Sync.
+                        // Sélecteur segmenté : Spotify (par défaut), YouTube,
+                        // YouTube Sync ou Spotify Sync.
                         for kind in [
                             SourceKind::SpotifySync,
+                            SourceKind::YoutubeSync,
                             SourceKind::Youtube,
                             SourceKind::Spotify,
                         ] {
@@ -2939,9 +3635,10 @@ impl App {
                         }
                     });
                 });
-                // Spotify Sync n'utilise pas d'URL : la rangée de saisie reste
-                // réservée aux sources publiques (Spotify/YouTube).
-                if self.source == SourceKind::SpotifySync {
+                // Les onglets de synchronisation n'utilisent pas d'URL : la
+                // rangée de saisie reste réservée aux sources publiques
+                // (Spotify/YouTube).
+                if matches!(self.source, SourceKind::SpotifySync | SourceKind::YoutubeSync) {
                     return;
                 }
                 ui.add_space(8.0);
@@ -2951,6 +3648,7 @@ impl App {
                             SourceKind::Spotify => ("Exportify", "https://exportify.net/"),
                             SourceKind::Youtube => ("YouTube", "https://www.youtube.com/"),
                             SourceKind::SpotifySync => ("Spotify", "https://developer.spotify.com/dashboard"),
+                            SourceKind::YoutubeSync => ("YouTube", "https://www.youtube.com/"),
                         };
                         if styled_button(ui, &tr_fmt("Ouvrir {}", &[&open_label]), GHOST_BUTTON, true)
                             .clicked()
@@ -2960,7 +3658,7 @@ impl App {
                         let hint = match self.source {
                             SourceKind::Spotify => "https://open.spotify.com/playlist/…",
                             SourceKind::Youtube => "https://www.youtube.com/playlist?list=…",
-                            SourceKind::SpotifySync => "",
+                            SourceKind::SpotifySync | SourceKind::YoutubeSync => "",
                         };
                         ui.add_enabled(
                             !running,
@@ -3008,7 +3706,7 @@ impl App {
         // légèrement éclaircie au survol.
         let fill = if self.dropzone_hovered { HIGHLIGHT } else { ELEVATED };
         let (title, hint) = match self.source {
-            SourceKind::Spotify | SourceKind::SpotifySync => (
+            SourceKind::Spotify | SourceKind::SpotifySync | SourceKind::YoutubeSync => (
                 tr("Déposez votre fichier .csv Exportify ici"),
                 tr("Track Name • Artist Name(s) • Album Name • Duration (ms) — colonnes détectées automatiquement"),
             ),
@@ -3089,7 +3787,7 @@ impl App {
         let selected = self.selected_rows().count();
         let running = self.running;
         let has_report = self.report_dir.clone();
-        let sync_mode = self.source == SourceKind::SpotifySync;
+        let sync_mode = matches!(self.source, SourceKind::SpotifySync | SourceKind::YoutubeSync);
         let sync_open = self.sync_open.is_some();
         let sync_loading = self.sync_open.as_ref().is_some_and(|open| open.loading);
         let sync_selected = self.rows.iter().filter(|row| row.selected).count();
@@ -4137,6 +4835,63 @@ async fn run_sync_playlists(
     }
 }
 
+/// Vérifie les playlists YouTube sauvegardées : résout chaque lien via yt-dlp
+/// (nom, titres) puis calcule le diff local (dossier existant, fichiers audio
+/// présents). Une playlist en échec conserve son ancien nom et porte son erreur,
+/// sans bloquer la vérification des autres.
+async fn run_youtube_playlists(
+    entries: Vec<(String, String)>,
+    root: PathBuf,
+    ascii: bool,
+    extension: String,
+) -> WorkerMessage {
+    let client = YouTubeClient::from_env();
+    let mut data = Vec::with_capacity(entries.len());
+    for (id, url) in entries {
+        match client.fetch_playlist(&url).await {
+            Ok(playlist) => {
+                let dir = root.join(fs_organizer::playlist_directory_name(&playlist.name, ascii));
+                let (local_count, folder_exists) = local_audio_count(&dir, &extension);
+                data.push(YoutubeSyncData {
+                    id,
+                    name: Some(playlist.name),
+                    total: playlist.tracks.len(),
+                    local_count,
+                    folder_exists,
+                    error: None,
+                });
+            }
+            Err(error) => data.push(YoutubeSyncData {
+                id,
+                name: None,
+                total: 0,
+                local_count: 0,
+                folder_exists: false,
+                error: Some(describe_error(&error)),
+            }),
+        }
+    }
+    WorkerMessage::YouTubePlaylistsResolved(data)
+}
+
+/// Ouvre une playlist YouTube sauvegardée : résout ses titres via yt-dlp puis
+/// compose la vue détaillée avec les **mêmes garde-fous** que Spotify Sync
+/// (dossier réel retrouvé par le registre, inventaire local, jamais de
+/// suppression automatique) grâce à [`open_playlist_result`].
+async fn run_open_youtube_playlist(
+    id: String,
+    url: String,
+    config: PipelineConfig,
+    existing: Option<PlaylistLedger>,
+) -> WorkerMessage {
+    let client = YouTubeClient::from_env();
+    let playlist = match client.fetch_playlist(&url).await {
+        Ok(playlist) => playlist,
+        Err(error) => return WorkerMessage::YouTubeFailed(describe_error(&error)),
+    };
+    open_playlist_result(id, playlist, config, existing)
+}
+
 /// Ouvre une playlist : récupère ses pistes via l'API et renvoie **toutes** les
 /// pistes avec leur état local. Les fichiers déjà présents dans le dossier
 /// restent affichés (statut lu dans le dernier rapport d'exécution) pour pouvoir
@@ -4174,6 +4929,21 @@ async fn run_open_playlist(
         Err(error) => return WorkerMessage::AuthFailed(describe_error(&error)),
     };
 
+    open_playlist_result(info.id, playlist, config, existing)
+}
+
+/// Compose la vue détaillée d'une playlist résolue (Spotify **ou** YouTube).
+///
+/// Mêmes garde-fous pour les deux sources — dossier réel retrouvé par le
+/// registre (root_path, signature), appariement par tags/nom, inventaire
+/// « Local / Hors sync » et jamais de suppression automatique — seule la façon
+/// d'obtenir les métadonnées diffère (API Spotify ou yt-dlp).
+fn open_playlist_result(
+    playlist_id: String,
+    playlist: Playlist,
+    config: PipelineConfig,
+    existing: Option<PlaylistLedger>,
+) -> WorkerMessage {
     let extension = config.format.extension().unwrap_or("mp3").to_string();
     let derived_dir = config
         .out_dir
@@ -4373,7 +5143,7 @@ async fn run_open_playlist(
     }
 
     let ledger = PlaylistLedger {
-        playlist_id: info.id.clone(),
+        playlist_id,
         name: playlist.name.clone(),
         root_path: output_dir.to_string_lossy().to_string(),
         last_synced_at: unix_now(),
@@ -4405,10 +5175,12 @@ async fn run_auto_sync(
     existing: Option<PlaylistLedger>,
     sender: mpsc::UnboundedSender<WorkerMessage>,
 ) -> WorkerMessage {
+    let id = info.id.clone();
+    let name = info.name.clone();
     let done = |local_count: Option<usize>, downloaded: usize, error: Option<String>| {
         WorkerMessage::AutoSyncDone {
-            id: info.id.clone(),
-            name: info.name.clone(),
+            id: id.clone(),
+            name: name.clone(),
             local_count,
             downloaded,
             error,
@@ -4434,6 +5206,59 @@ async fn run_auto_sync(
     let playlist = match client.fetch_via_api(&info.id).await {
         Ok(playlist) => playlist,
         Err(error) => return done(None, 0, Some(describe_error(&error))),
+    };
+    auto_sync_resolved(id, name, playlist, config, existing).await
+}
+
+/// Synchronise en arrière-plan une playlist YouTube : résout son lien via
+/// yt-dlp puis télécharge les titres manquants. Mêmes garde-fous que Spotify
+/// Sync (dossier réel issu du registre, pause si introuvable, aucune
+/// suppression), via [`auto_sync_resolved`].
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+async fn run_auto_sync_youtube(
+    id: String,
+    name: String,
+    url: String,
+    config: PipelineConfig,
+    existing: Option<PlaylistLedger>,
+) -> WorkerMessage {
+    let client = YouTubeClient::from_env();
+    let playlist = match client.fetch_playlist(&url).await {
+        Ok(playlist) => playlist,
+        Err(error) => {
+            return WorkerMessage::AutoSyncDone {
+                id,
+                name,
+                local_count: None,
+                downloaded: 0,
+                error: Some(describe_error(&error)),
+            }
+        }
+    };
+    auto_sync_resolved(id, name, playlist, config, existing).await
+}
+
+/// Télécharge les titres manquants d'une playlist déjà résolue (Spotify **ou**
+/// YouTube), avec le moteur habituel et les mêmes garde-fous : dossier réel
+/// issu du registre, un dossier mémorisé introuvable met la passe en pause
+/// (aucun re-téléchargement), et les fichiers locaux surnuméraires ne sont
+/// jamais supprimés.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+async fn auto_sync_resolved(
+    id: String,
+    name: String,
+    playlist: Playlist,
+    config: PipelineConfig,
+    existing: Option<PlaylistLedger>,
+) -> WorkerMessage {
+    let done = |local_count: Option<usize>, downloaded: usize, error: Option<String>| {
+        WorkerMessage::AutoSyncDone {
+            id: id.clone(),
+            name: name.clone(),
+            local_count,
+            downloaded,
+            error,
+        }
     };
     let total = playlist.tracks.len();
 
