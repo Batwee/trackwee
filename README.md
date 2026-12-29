@@ -91,6 +91,35 @@ set the output folder, format, naming, layout, concurrency and the minimum score
 follow live progress and cancel at any time. A demo playlist lets you try the UI
 without a network connection.
 
+## Playlist sync (Spotify Sync)
+
+Connect your own Spotify app (read-only) to list your playlists and sync each one
+into its own folder. Syncing compares the **local state to the playlist** — the
+number and names of files, backed by a **content signature** — and downloads only
+what is missing:
+
+- A file downloaded **outside the managed flow**, or one that is **not recognized
+  as already present**, may be downloaded again. Naming/layout settings therefore
+  affect recognition: change them and files can be seen as new.
+- Local audio files that are **not part of the playlist** are shown as
+  **“Local / Off-sync”**: they are never deleted, never re-downloaded and are
+  excluded from the destructive mirror.
+- The real folder, its content signature, the track inventory (name, size, source
+  link) and thumbnail state are kept in `sync_ledger.json` (next to
+  `settings.json`), **per playlist id**.
+
+Handling of moves, deletions and renames:
+
+- **Folder moved or renamed** → it is re-associated by its `root_path` /
+  signature, without re-downloading.
+- **Folder not found** → the playlist is flagged *missing*: automatic sync is
+  **paused for safety** (nothing is re-downloaded) and a **Relocate** button lets
+  you point to the folder so TrackWee can check what is already there.
+- **Renamed MP3** → matched by its internal tags (fallback: normalized filename)
+  to avoid duplicates; otherwise reported, never overwritten.
+- **Thumbnails** can be re-downloaded/repaired on their own (cached in
+  `.thumbnails/` inside the playlist folder) **without touching the MP3s**.
+
 ## CLI
 
 Passing `--url` **or** `--csv` switches to automated (headless) mode:
@@ -268,6 +297,17 @@ Disponibilité : les exécutables Windows `.exe` et macOS (Apple Silicon) sont
 téléchargeables en un clic depuis la page **Releases** (voir le tableau
 « Availability ») ; **Apple Silicon** est confirmé, **Intel** non confirmé ; Linux
 pas encore publié (compilation depuis les sources possible).
+
+Synchronisation des playlists (Spotify Sync) : l'application compare l'état local
+(nombre et noms de fichiers, complétés par une signature) à la playlist et ne
+télécharge que le manquant. Un fichier téléchargé hors du flux géré, ou non
+reconnu comme déjà présent, peut être re-téléchargé ; les fichiers locaux absents
+de la playlist sont marqués « Local / Hors sync » et ne sont jamais supprimés ni
+retéléchargés. Un dossier déplacé ou renommé est réassocié par sa signature
+(sans tout retélécharger) ; s'il est introuvable, la synchro auto est mise en
+pause par sécurité et un bouton « Relocaliser » permet de vérifier ce qui est
+déjà présent. Cette mémoire est conservée dans `sync_ledger.json` (à côté de
+`settings.json`), par identifiant de playlist.
 
 L'usage est de votre responsabilité : respectez les lois applicables et les
 conditions d'utilisation des services que vous interrogez, sur des contenus que

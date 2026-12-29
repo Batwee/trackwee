@@ -465,6 +465,7 @@ pub fn describe_error(error: &Error) -> String {
             "Authentification Spotify refusée (statut {}). Vérifiez vos identifiants.",
             &[status],
         ),
+        Error::OAuth(detail) => tr_fmt("Connexion Spotify impossible : {}", &[detail]),
         Error::EmptyPlaylist => tr("La playlist ne contient aucune piste exploitable.").to_string(),
         Error::PublicMetadataUnavailable(id) => tr_fmt(
             "Métadonnées publiques indisponibles pour {} ; configurez des identifiants Spotify.",
@@ -489,6 +490,10 @@ pub fn describe_error(error: &Error) -> String {
         Error::InvalidPathComponent(component) => {
             tr_fmt("Composant de chemin invalide : {}", &[component])
         }
+        Error::UnsupportedMarkerFormat(path) => {
+            tr_fmt("Format audio non pris en charge pour le marqueur : {}", &[path])
+        }
+        Error::Marker(detail) => tr_fmt("Marqueur : {}", &[detail]),
         Error::Cancelled => tr("Opération annulée.").to_string(),
     }
 }

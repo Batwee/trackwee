@@ -146,10 +146,12 @@ pub fn playlist_directory_name(playlist_name: &str, ascii_only: bool) -> String 
     sanitize(playlist_name, ascii_only)
 }
 
-/// Nom du fichier de rapport : `report_<playlist>_<date>_<qualité>.json`.
+/// Nom du fichier de rapport : `.report_<playlist>_<date>_<qualité>.json`.
 ///
 /// Le rapport est écrit dans le dossier de la playlist et horodaté à la date
-/// d'export.
+/// d'export. Le nom commence par un point pour rester discret (masqué par le
+/// Finder et les gestionnaires de fichiers Unix ; Windows reçoit en plus
+/// l'attribut « caché »).
 pub fn report_file_name(playlist_name: &str, format: OutputFormat, ascii_only: bool) -> String {
     let stem = sanitize(playlist_name, ascii_only);
     let date = chrono::Local::now().format("%Y-%m-%d");
@@ -158,7 +160,7 @@ pub fn report_file_name(playlist_name: &str, format: OutputFormat, ascii_only: b
         OutputFormat::Flac => "FLAC",
         OutputFormat::Wav => "WAV",
     };
-    format!("report_{stem}_{date}_{quality}.json")
+    format!(".report_{stem}_{date}_{quality}.json")
 }
 
 /// Date compactée `AAAAMMJJ` à partir d'une date de sortie Spotify.
@@ -236,8 +238,20 @@ pub fn resolve_output_path(
     config: &PipelineConfig,
     extension: &str,
 ) -> PathBuf {
-    root.join(playlist_dir)
-        .join(relative_directory(track, config.layout, config.ascii_filenames))
+    track_output_path(&root.join(playlist_dir), track, config, extension)
+}
+
+/// Chemin d'une piste **à l'intérieur** d'un dossier de playlist déjà résolu.
+///
+/// Utile quand le dossier réel diffère du nom courant de la playlist (dossier
+/// renommé ou relocalisé) : on n'a alors plus le couple `root` + `playlist_dir`.
+pub fn track_output_path(
+    dir: &Path,
+    track: &Track,
+    config: &PipelineConfig,
+    extension: &str,
+) -> PathBuf {
+    dir.join(relative_directory(track, config.layout, config.ascii_filenames))
         .join(track_file_name(
             track,
             config.naming,

@@ -1126,6 +1126,644 @@ static TABLE: Table = &[
         "Ouvrir {}",
         ["Open {}", "Abrir {}", "Öffnen {}", "Abrir {}", "Apri {}"],
     ),
+    // --- Spotify Sync (BYO API, lecture seule) ---
+    (
+        "Connexion Spotify (BYO API)",
+        [
+            "Spotify connection (BYO API)",
+            "Conexión de Spotify (API propia)",
+            "Spotify-Verbindung (eigene API)",
+            "Conexão do Spotify (API própria)",
+            "Connessione Spotify (API propria)",
+        ],
+    ),
+    (
+        "Connectez votre propre application Spotify : lecture seule de vos playlists. Aucun téléchargement ne passe par l'API Spotify.",
+        [
+            "Connect your own Spotify application: read-only access to your playlists. No download goes through the Spotify API.",
+            "Conecta tu propia aplicación de Spotify: solo lectura de tus listas. Ninguna descarga pasa por la API de Spotify.",
+            "Verbinde deine eigene Spotify-Anwendung: Nur-Lese-Zugriff auf deine Playlists. Kein Download läuft über die Spotify-API.",
+            "Conecte seu próprio aplicativo Spotify: somente leitura das suas playlists. Nenhum download passa pela API do Spotify.",
+            "Connetti la tua applicazione Spotify: sola lettura delle tue playlist. Nessun download passa tramite l'API di Spotify.",
+        ],
+    ),
+    ("Client ID", ["Client ID", "Client ID", "Client-ID", "Client ID", "Client ID"]),
+    (
+        "Client Secret (facultatif)",
+        [
+            "Client Secret (optional)",
+            "Client Secret (opcional)",
+            "Client Secret (optional)",
+            "Client Secret (opcional)",
+            "Client Secret (opzionale)",
+        ],
+    ),
+    ("Afficher", ["Show", "Mostrar", "Anzeigen", "Mostrar", "Mostra"]),
+    (
+        "URI de redirection à déclarer dans le tableau de bord Spotify :",
+        [
+            "Redirect URI to register in the Spotify dashboard:",
+            "URI de redirección que debes registrar en el panel de Spotify:",
+            "Redirect-URI, die im Spotify-Dashboard eingetragen werden muss:",
+            "URI de redirecionamento a registrar no painel do Spotify:",
+            "URI di reindirizzamento da registrare nella dashboard di Spotify:",
+        ],
+    ),
+    ("Copier", ["Copy", "Copiar", "Kopieren", "Copiar", "Copia"]),
+    (
+        "URI de redirection copiée.",
+        [
+            "Redirect URI copied.",
+            "URI de redirección copiada.",
+            "Redirect-URI kopiert.",
+            "URI de redirecionamento copiada.",
+            "URI di reindirizzamento copiata.",
+        ],
+    ),
+    ("Mini-guide", ["Quick guide", "Guía rápida", "Kurzanleitung", "Guia rápido", "Guida rapida"]),
+    (
+        "Nom conseillé : TrackWee Sync",
+        [
+            "Suggested name: TrackWee Sync",
+            "Nombre sugerido: TrackWee Sync",
+            "Empfohlener Name: TrackWee Sync",
+            "Nome sugerido: TrackWee Sync",
+            "Nome consigliato: TrackWee Sync",
+        ],
+    ),
+    (
+        "Description : Read-only utility to view and compare playlist tracks locally",
+        [
+            "Description: Read-only utility to view and compare playlist tracks locally",
+            "Descripción: Read-only utility to view and compare playlist tracks locally",
+            "Beschreibung: Read-only utility to view and compare playlist tracks locally",
+            "Descrição: Read-only utility to view and compare playlist tracks locally",
+            "Descrizione: Read-only utility to view and compare playlist tracks locally",
+        ],
+    ),
+    (
+        "Ajoutez l'URI de redirection ci-dessus dans votre application Spotify, puis autorisez l'accès.",
+        [
+            "Add the redirect URI above to your Spotify app, then authorize access.",
+            "Añade la URI de redirección anterior a tu app de Spotify y luego autoriza el acceso.",
+            "Füge die obige Redirect-URI zu deiner Spotify-App hinzu und autorisiere dann den Zugriff.",
+            "Adicione o URI de redirecionamento acima ao seu app Spotify e depois autorize o acesso.",
+            "Aggiungi l'URI di reindirizzamento sopra alla tua app Spotify, poi autorizza l'accesso.",
+        ],
+    ),
+    ("Se connecter", ["Connect", "Conectar", "Verbinden", "Conectar", "Connetti"]),
+    ("Déconnecter", ["Disconnect", "Desconectar", "Trennen", "Desconectar", "Disconnetti"]),
+    (
+        "Connexion en cours…",
+        [
+            "Connecting…",
+            "Conectando…",
+            "Verbindung wird hergestellt…",
+            "Conectando…",
+            "Connessione in corso…",
+        ],
+    ),
+    ("Connecté", ["Connected", "Conectado", "Verbunden", "Conectado", "Connesso"]),
+    (
+        "Non connecté",
+        ["Not connected", "No conectado", "Nicht verbunden", "Não conectado", "Non connesso"],
+    ),
+    (
+        "Connectez votre compte Spotify depuis les Paramètres pour afficher vos playlists.",
+        [
+            "Connect your Spotify account from Settings to display your playlists.",
+            "Conecta tu cuenta de Spotify desde los Ajustes para mostrar tus listas.",
+            "Verbinde dein Spotify-Konto in den Einstellungen, um deine Playlists anzuzeigen.",
+            "Conecte sua conta Spotify nas Configurações para exibir suas playlists.",
+            "Connetti il tuo account Spotify dalle Impostazioni per mostrare le tue playlist.",
+        ],
+    ),
+    (
+        "Ouvrir les Paramètres",
+        [
+            "Open Settings",
+            "Abrir los Ajustes",
+            "Einstellungen öffnen",
+            "Abrir as Configurações",
+            "Apri le Impostazioni",
+        ],
+    ),
+    (
+        "Application Spotify bientôt expirée",
+        [
+            "Spotify application expiring soon",
+            "Aplicación de Spotify próxima a expirar",
+            "Spotify-Anwendung läuft bald ab",
+            "Aplicativo do Spotify perto de expirar",
+            "Applicazione Spotify in scadenza",
+        ],
+    ),
+    (
+        "Il ne reste que {} jour(s) avant de devoir recréer votre application Spotify (limite de 180 jours).",
+        [
+            "Only {} day(s) left before you must recreate your Spotify application (180-day limit).",
+            "Solo quedan {} día(s) antes de tener que recrear tu aplicación de Spotify (límite de 180 días).",
+            "Nur noch {} Tag(e), bevor du deine Spotify-Anwendung neu erstellen musst (Limit von 180 Tagen).",
+            "Restam apenas {} dia(s) antes de recriar seu aplicativo Spotify (limite de 180 dias).",
+            "Restano solo {} giorno/i prima di dover ricreare la tua applicazione Spotify (limite di 180 giorni).",
+        ],
+    ),
+    (
+        "Votre application Spotify a atteint 180 jours : recréez-la, puis reconnectez-vous.",
+        [
+            "Your Spotify application has reached 180 days: recreate it, then reconnect.",
+            "Tu aplicación de Spotify ha alcanzado los 180 días: vuelve a crearla y reconéctate.",
+            "Deine Spotify-Anwendung hat 180 Tage erreicht: erstelle sie neu und verbinde dich erneut.",
+            "Seu aplicativo Spotify atingiu 180 dias: recrie-o e reconecte-se.",
+            "La tua applicazione Spotify ha raggiunto i 180 giorni: ricreala e riconnettiti.",
+        ],
+    ),
+    ("J'ai compris", ["Got it", "Entendido", "Verstanden", "Entendi", "Ho capito"]),
+    (
+        "Validité de l'application Spotify : {} jour(s) restant(s) sur 180.",
+        [
+            "Spotify application validity: {} day(s) left out of 180.",
+            "Validez de la aplicación de Spotify: {} día(s) restantes de 180.",
+            "Gültigkeit der Spotify-Anwendung: {} Tag(e) von 180 verbleibend.",
+            "Validade do aplicativo Spotify: {} dia(s) restantes de 180.",
+            "Validità dell'applicazione Spotify: {} giorno/i rimanenti su 180.",
+        ],
+    ),
+    (
+        "Application Spotify arrivée à expiration : recréez-la, puis reconnectez-vous.",
+        [
+            "Spotify application has expired: recreate it, then reconnect.",
+            "La aplicación de Spotify ha expirado: vuelve a crearla y reconéctate.",
+            "Die Spotify-Anwendung ist abgelaufen: erstelle sie neu und verbinde dich erneut.",
+            "O aplicativo Spotify expirou: recrie-o e reconecte-se.",
+            "L'applicazione Spotify è scaduta: ricreala e riconnettiti.",
+        ],
+    ),
+    (
+        "Renseignez un Client ID avant de vous connecter.",
+        [
+            "Enter a Client ID before connecting.",
+            "Introduce un Client ID antes de conectarte.",
+            "Gib eine Client-ID ein, bevor du dich verbindest.",
+            "Informe um Client ID antes de conectar.",
+            "Inserisci un Client ID prima di connetterti.",
+        ],
+    ),
+    (
+        "Connexion Spotify réussie.",
+        [
+            "Spotify connected.",
+            "Spotify conectado.",
+            "Spotify verbunden.",
+            "Spotify conectado.",
+            "Spotify connesso.",
+        ],
+    ),
+    (
+        "Déconnecté : les jetons locaux ont été supprimés.",
+        [
+            "Disconnected: local tokens were removed.",
+            "Desconectado: se eliminaron los tokens locales.",
+            "Getrennt: lokale Tokens wurden entfernt.",
+            "Desconectado: os tokens locais foram removidos.",
+            "Disconnesso: i token locali sono stati rimossi.",
+        ],
+    ),
+    (
+        "Playlists du compte",
+        [
+            "Account playlists",
+            "Listas de la cuenta",
+            "Playlists des Kontos",
+            "Playlists da conta",
+            "Playlist dell'account",
+        ],
+    ),
+    ("Actualiser", ["Refresh", "Actualizar", "Aktualisieren", "Atualizar", "Aggiorna"]),
+    (
+        "Cliquez sur « Actualiser » pour charger vos playlists Spotify.",
+        [
+            "Click “Refresh” to load your Spotify playlists.",
+            "Haz clic en «Actualizar» para cargar tus listas de Spotify.",
+            "Klicke auf „Aktualisieren“, um deine Spotify-Playlists zu laden.",
+            "Clique em «Atualizar» para carregar suas playlists do Spotify.",
+            "Fai clic su «Aggiorna» per caricare le tue playlist Spotify.",
+        ],
+    ),
+    (
+        "Chargement des playlists…",
+        [
+            "Loading playlists…",
+            "Cargando listas…",
+            "Playlists werden geladen…",
+            "Carregando playlists…",
+            "Caricamento delle playlist…",
+        ],
+    ),
+    (
+        "Aucune playlist trouvée sur ce compte.",
+        [
+            "No playlist found on this account.",
+            "No se encontró ninguna lista en esta cuenta.",
+            "Keine Playlist in diesem Konto gefunden.",
+            "Nenhuma playlist encontrada nesta conta.",
+            "Nessuna playlist trovata in questo account.",
+        ],
+    ),
+    (
+        "PROPRIÉTAIRE",
+        ["OWNER", "PROPIETARIO", "INHABER", "PROPRIETÁRIO", "PROPRIETARIO"],
+    ),
+    ("TITRES", ["TRACKS", "PISTAS", "TITEL", "FAIXAS", "BRANI"]),
+    ("EN LOCAL", ["LOCAL", "EN LOCAL", "LOKAL", "LOCAL", "IN LOCALE"]),
+    ("PLAYLIST", ["PLAYLIST", "LISTA", "PLAYLIST", "PLAYLIST", "PLAYLIST"]),
+    ("Ouvrir", ["Open", "Abrir", "Öffnen", "Abrir", "Apri"]),
+    ("Retour", ["Back", "Volver", "Zurück", "Voltar", "Indietro"]),
+    ("Télécharger", ["Download", "Descargar", "Herunterladen", "Baixar", "Scarica"]),
+    ("Marqueur", ["Marker", "Marcador", "Marker", "Marcador", "Marker"]),
+    ("Recalculer", ["Recalculate", "Recalcular", "Neu berechnen", "Recalcular", "Ricalcola"]),
+    (
+        "Progression Marqueurs",
+        [
+            "Marker progress",
+            "Progreso de marcadores",
+            "Marker-Fortschritt",
+            "Progresso dos marcadores",
+            "Progresso marcatori",
+        ],
+    ),
+    (
+        "{} / {} marqués ({}%)",
+        [
+            "{} / {} marked ({}%)",
+            "{} / {} marcados ({}%)",
+            "{} / {} markiert ({}%)",
+            "{} / {} marcados ({}%)",
+            "{} / {} marcati ({}%)",
+        ],
+    ),
+    (
+        "Marqueur : {} piste(s) marquée(s).",
+        [
+            "Marker: {} track(s) marked.",
+            "Marcador: {} pista(s) marcada(s).",
+            "Marker: {} Titel markiert.",
+            "Marcador: {} faixa(s) marcada(s).",
+            "Marker: {} brano/i marcato/i.",
+        ],
+    ),
+    (
+        "Marqueur : {} piste(s) marquée(s), {} échec(s).",
+        [
+            "Marker: {} track(s) marked, {} failure(s).",
+            "Marcador: {} pista(s) marcada(s), {} fallo(s).",
+            "Marker: {} Titel markiert, {} Fehler.",
+            "Marcador: {} faixa(s) marcada(s), {} falha(s).",
+            "Marker: {} brano/i marcato/i, {} errore/i.",
+        ],
+    ),
+    (
+        "Marqueur : {}",
+        [
+            "Marker: {}",
+            "Marcador: {}",
+            "Marker: {}",
+            "Marcador: {}",
+            "Marker: {}",
+        ],
+    ),
+    (
+        "Marqueur : traitement interrompu.",
+        [
+            "Marker: processing interrupted.",
+            "Marcador: procesamiento interrumpido.",
+            "Marker: Verarbeitung unterbrochen.",
+            "Marcador: processamento interrompido.",
+            "Marker: elaborazione interrotta.",
+        ],
+    ),
+    (
+        "Chargement de la playlist…",
+        [
+            "Loading playlist…",
+            "Cargando la lista…",
+            "Playlist wird geladen…",
+            "Carregando a playlist…",
+            "Caricamento della playlist…",
+        ],
+    ),
+    (
+        "Récupération des titres de la playlist…",
+        [
+            "Fetching playlist tracks…",
+            "Obteniendo las pistas de la lista…",
+            "Titel der Playlist werden abgerufen…",
+            "Obtendo as faixas da playlist…",
+            "Recupero dei brani della playlist…",
+        ],
+    ),
+    (
+        "{} titre(s), {} déjà marqué(s).",
+        [
+            "{} track(s), {} already marked.",
+            "{} pista(s), {} ya marcada(s).",
+            "{} Titel, {} bereits markiert.",
+            "{} faixa(s), {} já marcada(s).",
+            "{} brano/i, {} già marcato/i.",
+        ],
+    ),
+    (
+        "{} titre(s) au total, {} à télécharger.",
+        [
+            "{} track(s) in total, {} to download.",
+            "{} pista(s) en total, {} por descargar.",
+            "{} Titel insgesamt, {} zum Herunterladen.",
+            "{} faixa(s) no total, {} para baixar.",
+            "{} brano/i in totale, {} da scaricare.",
+        ],
+    ),
+    (
+        "Aucun titre à télécharger : cette playlist est déjà à jour.",
+        [
+            "No tracks to download: this playlist is already up to date.",
+            "No hay pistas por descargar: esta lista ya está actualizada.",
+            "Keine Titel zum Herunterladen: Diese Playlist ist bereits aktuell.",
+            "Nenhuma faixa para baixar: esta playlist já está atualizada.",
+            "Nessun brano da scaricare: questa playlist è già aggiornata.",
+        ],
+    ),
+    ("Nouveau dossier", ["New folder", "Carpeta nueva", "Neuer Ordner", "Nova pasta", "Nuova cartella"]),
+    (
+        "Dossier existant",
+        ["Existing folder", "Carpeta existente", "Vorhandener Ordner", "Pasta existente", "Cartella esistente"],
+    ),
+    (
+        "Synchronisation en lecture seule — le dossier de chaque playlist est créé ou complété dans votre dossier de sortie.",
+        [
+            "Read-only sync — each playlist folder is created or completed in your output folder.",
+            "Sincronización de solo lectura — la carpeta de cada lista se crea o completa en tu carpeta de salida.",
+            "Nur-Lese-Synchronisierung – der Ordner jeder Playlist wird in deinem Ausgabeordner erstellt oder ergänzt.",
+            "Sincronização somente leitura — a pasta de cada playlist é criada ou completada na sua pasta de saída.",
+            "Sincronizzazione in sola lettura — la cartella di ogni playlist viene creata o completata nella tua cartella di output.",
+        ],
+    ),
+    (
+        "Règle de synchronisation : l'état local (nombre et noms de fichiers, complétés par une signature) est comparé à la playlist. Un fichier téléchargé hors du flux géré, ou non reconnu comme déjà présent, peut être re-téléchargé ; les fichiers locaux absents de la playlist restent « Local / Hors sync » et ne sont jamais supprimés automatiquement.",
+        [
+            "Sync rule: the local state (file count and names, backed by a signature) is compared to the playlist. A file downloaded outside the managed flow, or not recognized as already present, may be downloaded again; local files absent from the playlist stay “Local / Off-sync” and are never deleted automatically.",
+            "Regla de sincronización: el estado local (cantidad y nombres de archivos, completados por una firma) se compara con la lista. Un archivo descargado fuera del flujo gestionado, o no reconocido como ya presente, puede volver a descargarse; los archivos locales ausentes de la lista quedan como « Local / Fuera de sinc. » y nunca se eliminan automáticamente.",
+            "Synchronisierungsregel: Der lokale Zustand (Anzahl und Namen der Dateien, ergänzt durch eine Signatur) wird mit der Playlist verglichen. Eine außerhalb des verwalteten Ablaufs heruntergeladene oder nicht als bereits vorhanden erkannte Datei kann erneut heruntergeladen werden; lokale Dateien, die nicht in der Playlist sind, bleiben „Lokal / Außerhalb Sync“ und werden nie automatisch gelöscht.",
+            "Regra de sincronização: o estado local (quantidade e nomes de ficheiros, completados por uma assinatura) é comparado com a playlist. Um ficheiro descarregado fora do fluxo gerido, ou não reconhecido como já presente, pode ser novamente descarregado; os ficheiros locais ausentes da playlist ficam como « Local / Fora da sinc. » e nunca são eliminados automaticamente.",
+            "Regola di sincronizzazione: lo stato locale (quantità e nomi dei file, completati da una firma) viene confrontato con la playlist. Un file scaricato al di fuori del flusso gestito, o non riconosciuto come già presente, può essere riscaricato; i file locali assenti dalla playlist restano « Locale / Fuori sync » e non vengono mai eliminati automaticamente.",
+        ],
+    ),
+    ("Relocaliser", ["Relocate", "Reubicar", "Neu zuordnen", "Relocalizar", "Rilocalizza"]),
+    (
+        "Dossier introuvable",
+        [
+            "Folder not found",
+            "Carpeta no encontrada",
+            "Ordner nicht gefunden",
+            "Pasta não encontrada",
+            "Cartella non trovata",
+        ],
+    ),
+    (
+        "Dossier renommé",
+        [
+            "Folder renamed",
+            "Carpeta renombrada",
+            "Ordner umbenannt",
+            "Pasta renomeada",
+            "Cartella rinominata",
+        ],
+    ),
+    (
+        "Le dossier mémorisé est absent (déplacé ou supprimé). La synchronisation automatique est mise en pause par sécurité : aucun fichier n'est re-téléchargé. Relocalisez le dossier pour vérifier ce qui est déjà présent.",
+        [
+            "The remembered folder is missing (moved or deleted). Automatic sync is paused for safety: no file is re-downloaded. Relocate the folder to check what is already there.",
+            "La carpeta recordada no está (movida o eliminada). La sincronización automática está en pausa por seguridad: no se vuelve a descargar ningún archivo. Reubica la carpeta para comprobar lo que ya está presente.",
+            "Der gemerkte Ordner fehlt (verschoben oder gelöscht). Die automatische Synchronisierung ist aus Sicherheitsgründen pausiert: Es wird keine Datei erneut heruntergeladen. Ordne den Ordner neu zu, um zu prüfen, was bereits vorhanden ist.",
+            "A pasta memorizada está ausente (movida ou eliminada). A sincronização automática está em pausa por segurança: nenhum ficheiro é novamente descarregado. Relocalize a pasta para verificar o que já está presente.",
+            "La cartella memorizzata è assente (spostata o eliminata). La sincronizzazione automatica è in pausa per sicurezza: nessun file viene riscaricato. Rilocalizza la cartella per verificare ciò che è già presente.",
+        ],
+    ),
+    (
+        "Dossier retrouvé sous un autre nom",
+        [
+            "Folder found under another name",
+            "Carpeta encontrada con otro nombre",
+            "Ordner unter anderem Namen gefunden",
+            "Pasta encontrada com outro nome",
+            "Cartella trovata con un altro nome",
+        ],
+    ),
+    (
+        "Le dossier mémorisé a été renommé ; son contenu a été réassocié par sa signature. Aucun fichier n'a été re-téléchargé.",
+        [
+            "The remembered folder was renamed; its content was re-associated by its signature. No file was re-downloaded.",
+            "La carpeta recordada se renombró; su contenido se reasoció por su firma. No se volvió a descargar ningún archivo.",
+            "Der gemerkte Ordner wurde umbenannt; sein Inhalt wurde anhand seiner Signatur neu zugeordnet. Es wurde keine Datei erneut heruntergeladen.",
+            "A pasta memorizada foi renomeada; o seu conteúdo foi reassociado pela sua assinatura. Nenhum ficheiro foi novamente descarregado.",
+            "La cartella memorizzata è stata rinominata; il suo contenuto è stato riassociato tramite la sua firma. Nessun file è stato riscaricato.",
+        ],
+    ),
+    (
+        "Dossier introuvable : synchronisation automatique mise en pause.",
+        [
+            "Folder not found: automatic sync paused.",
+            "Carpeta no encontrada: sincronización automática en pausa.",
+            "Ordner nicht gefunden: automatische Synchronisierung pausiert.",
+            "Pasta não encontrada: sincronização automática em pausa.",
+            "Cartella non trovata: sincronizzazione automatica in pausa.",
+        ],
+    ),
+    (
+        "Local / Hors sync",
+        [
+            "Local / Off-sync",
+            "Local / Fuera de sinc.",
+            "Lokal / Außerhalb Sync",
+            "Local / Fora da sinc.",
+            "Locale / Fuori sync",
+        ],
+    ),
+    ("Renommé", ["Renamed", "Renombrado", "Umbenannt", "Renomeado", "Rinominato"]),
+    (
+        "Réparer miniatures",
+        [
+            "Repair thumbnails",
+            "Reparar miniaturas",
+            "Miniaturbilder reparieren",
+            "Reparar miniaturas",
+            "Ripara miniature",
+        ],
+    ),
+    (
+        "Toutes les miniatures sont déjà disponibles.",
+        [
+            "All thumbnails are already available.",
+            "Todas las miniaturas ya están disponibles.",
+            "Alle Miniaturbilder sind bereits verfügbar.",
+            "Todas as miniaturas já estão disponíveis.",
+            "Tutte le miniature sono già disponibili.",
+        ],
+    ),
+    (
+        "{} miniature(s) en cours de réparation.",
+        [
+            "{} thumbnail(s) being repaired.",
+            "{} miniatura(s) en reparación.",
+            "{} Miniaturbild(er) werden repariert.",
+            "{} miniatura(s) em reparação.",
+            "{} miniatura/e in riparazione.",
+        ],
+    ),
+    (
+        "Télécharger les manquants",
+        [
+            "Download missing tracks",
+            "Descargar las pistas faltantes",
+            "Fehlende Titel herunterladen",
+            "Baixar as faixas faltantes",
+            "Scarica i brani mancanti",
+        ],
+    ),
+    (
+        "Synchronisation en cours…",
+        [
+            "Sync in progress…",
+            "Sincronización en curso…",
+            "Synchronisierung läuft…",
+            "Sincronização em andamento…",
+            "Sincronizzazione in corso…",
+        ],
+    ),
+    (
+        "Sélectionnez au moins une playlist à synchroniser.",
+        [
+            "Select at least one playlist to sync.",
+            "Selecciona al menos una lista para sincronizar.",
+            "Wähle mindestens eine Playlist zum Synchronisieren aus.",
+            "Selecione pelo menos uma playlist para sincronizar.",
+            "Seleziona almeno una playlist da sincronizzare.",
+        ],
+    ),
+    (
+        "Toutes les playlists sélectionnées sont déjà à jour.",
+        [
+            "All selected playlists are already up to date.",
+            "Todas las listas seleccionadas ya están actualizadas.",
+            "Alle ausgewählten Playlists sind bereits aktuell.",
+            "Todas as playlists selecionadas já estão atualizadas.",
+            "Tutte le playlist selezionate sono già aggiornate.",
+        ],
+    ),
+    (
+        "{} playlist(s) sélectionnée(s)",
+        [
+            "{} playlist(s) selected",
+            "{} lista(s) seleccionada(s)",
+            "{} Playlist(s) ausgewählt",
+            "{} playlist(s) selecionada(s)",
+            "{} playlist selezionata/e",
+        ],
+    ),
+    // ----- Zone de notification / synchronisation en arrière-plan -----
+    (
+        "Synchroniser",
+        ["Sync", "Sincronizar", "Synchronisieren", "Sincronizar", "Sincronizza"],
+    ),
+    (
+        "↻ Synchroniser maintenant",
+        [
+            "↻ Sync now",
+            "↻ Sincronizar ahora",
+            "↻ Jetzt synchronisieren",
+            "↻ Sincronizar agora",
+            "↻ Sincronizza ora",
+        ],
+    ),
+    (
+        "↻ Synchroniser toutes les playlists",
+        [
+            "↻ Sync all playlists",
+            "↻ Sincronizar todas las listas",
+            "↻ Alle Playlists synchronisieren",
+            "↻ Sincronizar todas as playlists",
+            "↻ Sincronizza tutte le playlist",
+        ],
+    ),
+    (
+        "↻ Actualiser les compteurs",
+        [
+            "↻ Refresh counters",
+            "↻ Actualizar los contadores",
+            "↻ Zähler aktualisieren",
+            "↻ Atualizar os contadores",
+            "↻ Aggiorna i contatori",
+        ],
+    ),
+    (
+        "Ouvrir dans TrackWee",
+        [
+            "Open in TrackWee",
+            "Abrir en TrackWee",
+            "In TrackWee öffnen",
+            "Abrir no TrackWee",
+            "Apri in TrackWee",
+        ],
+    ),
+    (
+        "Ouvrir TrackWee",
+        [
+            "Open TrackWee",
+            "Abrir TrackWee",
+            "TrackWee öffnen",
+            "Abrir o TrackWee",
+            "Apri TrackWee",
+        ],
+    ),
+    (
+        "Quitter TrackWee",
+        [
+            "Quit TrackWee",
+            "Salir de TrackWee",
+            "TrackWee beenden",
+            "Sair do TrackWee",
+            "Esci da TrackWee",
+        ],
+    ),
+    (
+        "Aucune playlist synchronisée pour le moment.",
+        [
+            "No playlist synced yet.",
+            "Aún no hay listas sincronizadas.",
+            "Noch keine Playlist synchronisiert.",
+            "Nenhuma playlist sincronizada por enquanto.",
+            "Nessuna playlist sincronizzata per ora.",
+        ],
+    ),
+    (
+        "TrackWee continue la synchronisation en arrière-plan.",
+        [
+            "TrackWee keeps syncing in the background.",
+            "TrackWee sigue sincronizando en segundo plano.",
+            "TrackWee synchronisiert weiter im Hintergrund.",
+            "O TrackWee continua sincronizando em segundo plano.",
+            "TrackWee continua a sincronizzare in background.",
+        ],
+    ),
+    (
+        "{} : {} titre(s) récupéré(s) en arrière-plan.",
+        [
+            "{}: {} track(s) fetched in the background.",
+            "{}: {} pista(s) descargada(s) en segundo plano.",
+            "{}: {} Titel im Hintergrund geladen.",
+            "{}: {} faixa(s) obtida(s) em segundo plano.",
+            "{}: {} brano/i recuperato/i in background.",
+        ],
+    ),
 ];
 
 /// Index construit au premier appel (une seule allocation pour tout le binaire).

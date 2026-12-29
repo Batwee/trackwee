@@ -2,7 +2,7 @@
 name = "trackwee"
 version = "0.2.3"
 edition = "2021"
-rust-version = "1.82"
+rust-version = "1.89"
 description = "Récupère les métadonnées d'une playlist Spotify (par défaut) ou YouTube et construit un dossier audio structuré et taggé, sans contournement de DRM."
 license = "GPL-3.0-or-later"
 authors = ["Baptiste GARAY <Batwee@users.noreply.github.com>"]
@@ -20,7 +20,7 @@ path = "src/main.rs"
 
 [dependencies]
 # Runtime asynchrone + primitives de concurrence/annulation.
-tokio = { version = "1.40", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "process", "signal"] }
+tokio = { version = "1.40", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "net", "process", "signal"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 # Client HTTP (métadonnées Spotify, pochettes). TLS via rustls : aucune dépendance OpenSSL.
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip", "charset"] }
@@ -34,6 +34,9 @@ async-trait = "0.1"
 lofty = "0.22"
 # Emplacements natifs (cache du jeton OAuth).
 directories = "5"
+# Empreinte SHA-256 (PKCE) et générateur aléatoire sûr pour l'OAuth Spotify.
+# `ring` est déjà compilé via rustls (reqwest) : aucune dépendance native ajoutée.
+ring = "0.17"
 # Langue du système (lit la source native de chaque OS, sans dépendance lourde).
 sys-locale = "0.3"
 tracing = "0.1"
@@ -47,6 +50,12 @@ rfd = "0.15"
 png = "0.17"
 # Décodage des miniatures YouTube (JPEG) affichées à côté de chaque son.
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
+# Marqueurs Serato : lecture/écriture des structures `Serato Markers2`
+# (parser/sérialiseur maintenu par Jan Holthuis, auteur de Mixxx).
+triseratops = "0.2"
+# Détection de beats/downbeats (IA « Beat This! », backend `rten` pur Rust).
+# La feature `decode` apporte le décodage audio via `symphonia`.
+beat-this = { version = "1.1", default-features = false, features = ["decode"] }
 
 [dev-dependencies]
 tempfile = "3"
@@ -59,6 +68,16 @@ strip = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+# Icône de zone de notification (barre de menus macOS / zone de notification
+# Windows) : permet à la synchronisation de continuer en arrière-plan.
+tray-icon = { version = "0.29", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+# Attribut « caché » du rapport d'exécution : Windows n'applique pas la
+# convention Unix du point en tête de nom.
+windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem", "Win32_Foundation"] }
 
 [target.'cfg(windows)'.build-dependencies]
 # Intégration de l'icône et des métadonnées dans l'exécutable Windows.

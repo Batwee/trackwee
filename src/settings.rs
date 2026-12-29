@@ -32,6 +32,29 @@ pub struct Settings {
     pub concurrency: Option<u32>,
     /// Langue choisie ; langue du système au premier lancement.
     pub lang: Option<Lang>,
+    /// Spotify Sync — identifiant d'application (BYO API), saisi par l'utilisateur.
+    pub spotify_client_id: Option<String>,
+    /// Spotify Sync — secret d'application optionnel (client confidentiel PKCE).
+    /// Stocké localement en clair : l'utilisateur reste maître de sa machine.
+    pub spotify_client_secret: Option<String>,
+    /// Spotify Sync — jeton de rafraîchissement OAuth, conservé pour ne pas
+    /// redemander l'autorisation à chaque lancement. Révoqué à la déconnexion.
+    pub spotify_refresh_token: Option<String>,
+    /// Spotify Sync — jeton d'accès courant, conservé pour reprendre la session
+    /// au lancement suivant sans nouvel échange OAuth.
+    pub spotify_access_token: Option<String>,
+    /// Spotify Sync — horodatage Unix d'expiration du jeton d'accès.
+    pub spotify_token_expires_at: Option<u64>,
+    /// Spotify Sync — horodatage Unix d'entrée du premier identifiant
+    /// d'application : sert au compte à rebours de validité (180 jours).
+    pub spotify_api_created_at: Option<u64>,
+    /// Spotify Sync — identifiant d'application auquel se rapporte
+    /// `spotify_api_created_at` (le compteur repart si l'identifiant change).
+    pub spotify_api_client_id: Option<String>,
+    /// Spotify Sync — identifiants des playlists dont la synchronisation
+    /// d'arrière-plan a été activée. Restaurés au lancement : une fois la liste
+    /// du compte rechargée, leur statut « synchronisée » réapparaît.
+    pub spotify_sync_activated: Option<Vec<String>>,
 }
 
 impl Settings {
@@ -45,6 +68,9 @@ impl Settings {
     }
 
     /// Enregistre les réglages (écriture « au mieux », jamais bloquante).
+    ///
+    /// Le fichier peut contenir des jetons OAuth : sur les systèmes Unix ses
+    /// droits sont restreints au propriétaire (`0600`), et son dossier à `0700`.
     pub fn save(&self) {
         let Some(path) = settings_path() else {
             return;
@@ -53,10 +79,29 @@ impl Settings {
             if std::fs::create_dir_all(parent).is_err() {
                 return;
             }
+            restrict_permissions(parent, 0o700);
         }
         if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(path, json);
+            if std::fs::write(&path, json).is_ok() {
+                restrict_permissions(&path, 0o600);
+            }
         }
+    }
+}
+
+/// Restreint les droits d'un chemin à son propriétaire (Unix uniquement).
+///
+/// Sans effet ailleurs : Windows et macOS utilisent d'autres mécanismes
+/// (ACL, trousseau) qui ne se pilotent pas par ces bits de permission.
+fn restrict_permissions(path: &std::path::Path, mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, mode);
     }
 }
 
@@ -77,6 +122,14 @@ mod tests {
             format: Some(OutputFormat::Flac),
             concurrency: Some(4),
             lang: Some(Lang::Es),
+            spotify_client_id: Some("client".to_string()),
+            spotify_client_secret: Some("secret".to_string()),
+            spotify_refresh_token: Some("refresh".to_string()),
+            spotify_access_token: Some("access".to_string()),
+            spotify_token_expires_at: Some(1_700_000_000),
+            spotify_api_created_at: Some(1_690_000_000),
+            spotify_api_client_id: Some("client".to_string()),
+            spotify_sync_activated: Some(vec!["playlist-a".to_string(), "playlist-b".to_string()]),
         };
         let raw = serde_json::to_string(&settings).expect("sérialisation");
         let parsed: Settings = serde_json::from_str(&raw).expect("désérialisation");
@@ -84,6 +137,17 @@ mod tests {
         assert_eq!(parsed.format, Some(OutputFormat::Flac));
         assert_eq!(parsed.concurrency, Some(4));
         assert_eq!(parsed.lang, Some(Lang::Es));
+        assert_eq!(parsed.spotify_client_id.as_deref(), Some("client"));
+        assert_eq!(parsed.spotify_client_secret.as_deref(), Some("secret"));
+        assert_eq!(parsed.spotify_refresh_token.as_deref(), Some("refresh"));
+        assert_eq!(parsed.spotify_access_token.as_deref(), Some("access"));
+        assert_eq!(parsed.spotify_token_expires_at, Some(1_700_000_000));
+        assert_eq!(parsed.spotify_api_created_at, Some(1_690_000_000));
+        assert_eq!(parsed.spotify_api_client_id.as_deref(), Some("client"));
+        assert_eq!(
+            parsed.spotify_sync_activated.as_deref(),
+            Some(["playlist-a".to_string(), "playlist-b".to_string()].as_slice())
+        );
     }
 
     #[test]

@@ -20,13 +20,16 @@ pub mod config;
 pub mod csv_source;
 pub mod error;
 pub mod fs_organizer;
+pub mod ledger;
 pub mod matcher;
 pub mod models;
 pub mod pipeline;
 pub mod provider;
 pub mod query;
 pub mod report;
+pub mod serato;
 pub mod spotify;
+pub mod spotify_oauth;
 pub mod tagger;
 pub mod youtube;
 

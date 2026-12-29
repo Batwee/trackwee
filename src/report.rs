@@ -153,16 +153,150 @@ impl Report {
         self
     }
 
+    /// Lit le rapport le plus récent (`.report_*.json`) présent dans `dir`.
+    ///
+    /// Le nom du fichier étant horodaté à la date d'export, on retient le plus
+    /// récemment modifié. Les anciens rapports visibles (`report_*.json`) restent
+    /// acceptés. `None` si le dossier est absent ou ne contient aucun rapport.
+    pub fn load_latest(dir: &Path) -> Option<Report> {
+        let mut newest: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
+        for entry in std::fs::read_dir(dir).ok()?.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let is_report = (name.starts_with("report_") || name.starts_with(".report_"))
+                && name.ends_with(".json");
+            if !is_report {
+                continue;
+            }
+            let modified = entry
+                .metadata()
+                .ok()
+                .and_then(|meta| meta.modified().ok())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            if newest.as_ref().map_or(true, |(best, _)| modified > *best) {
+                newest = Some((modified, entry.path()));
+            }
+        }
+        let (_, path) = newest?;
+        let raw = std::fs::read_to_string(path).ok()?;
+        serde_json::from_str(&raw).ok()
+    }
+
     pub fn to_json(&self) -> Result<String> {
         Ok(serde_json::to_string_pretty(self)?)
     }
 
-    /// Écrit `report.json` (écrasement systématique : c'est un artefact d'exécution).
+    /// Écrit le rapport (écrasement systématique : c'est un artefact d'exécution).
+    ///
+    /// Le fichier porte un nom commençant par un point (`.report_*.json`) pour
+    /// rester discret ; sur Windows, l'attribut « caché » est posé en plus.
     pub fn write_json(&self, path: &Path) -> Result<()> {
         let json = self.to_json()?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
         }
-        std::fs::write(path, json).map_err(|e| Error::io(path, e))
+        std::fs::write(path, json).map_err(|e| Error::io(path, e))?;
+        hide_file(path);
+        Ok(())
+    }
+}
+
+/// Marque le fichier comme caché sur les plateformes où le préfixe `.` ne suffit
+/// pas.
+///
+/// Sur macOS et Linux, un nom commençant par un point est masqué par le Finder
+/// et les gestionnaires de fichiers : rien à faire. Windows ignore cette
+/// convention et exige l'attribut explicite `FILE_ATTRIBUTE_HIDDEN`.
+fn hide_file(path: &Path) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileAttributesW, SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN,
+            INVALID_FILE_ATTRIBUTES,
+        };
+        let wide: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe {
+            let current = GetFileAttributesW(wide.as_ptr());
+            let attributes = if current == INVALID_FILE_ATTRIBUTES {
+                FILE_ATTRIBUTE_HIDDEN
+            } else {
+                current | FILE_ATTRIBUTE_HIDDEN
+            };
+            SetFileAttributesW(wide.as_ptr(), attributes);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::Playlist;
+
+    fn sample(playlist_name: &str, title: &str) -> Report {
+        let playlist = Playlist {
+            name: playlist_name.to_string(),
+            ..Default::default()
+        };
+        let mut report = Report::new(&playlist, Path::new("/tmp"));
+        report.tracks.push(TrackReport {
+            position: 1,
+            title: title.to_string(),
+            artists: vec!["Artiste".to_string()],
+            status: TrackStatus::Success,
+            is_clip: false,
+            provider: None,
+            match_score: None,
+            output_path: Some("/tmp/a.mp3".to_string()),
+            source_url: None,
+            reason: None,
+            diagnostic: None,
+        });
+        report.finalize()
+    }
+
+    #[test]
+    fn load_latest_reads_the_only_report() {
+        let dir = std::env::temp_dir().join(format!("trackwee_report_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(".report_Demo_2000-01-01_MP3.json");
+        sample("Demo", "Titre").write_json(&path).unwrap();
+
+        let loaded = Report::load_latest(&dir).expect("un rapport doit être lu");
+        assert_eq!(loaded.playlist_name, "Demo");
+        assert_eq!(loaded.tracks[0].title, "Titre");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn load_latest_also_reads_legacy_visible_reports() {
+        let dir = std::env::temp_dir().join(format!("trackwee_report_legacy_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Ancien nom visible : les rapports déjà sur disque restent lisibles.
+        let path = dir.join("report_Demo_2000-01-01_MP3.json");
+        sample("Demo", "Titre").write_json(&path).unwrap();
+
+        assert!(Report::load_latest(&dir).is_some());
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn load_latest_returns_none_without_report() {
+        let dir = std::env::temp_dir().join(format!("trackwee_report_empty_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Un JSON qui n'est pas un rapport doit être ignoré.
+        std::fs::write(dir.join("autre.json"), "{}").unwrap();
+        assert!(Report::load_latest(&dir).is_none());
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

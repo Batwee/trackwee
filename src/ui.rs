@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use directories::UserDirs;
 use eframe::egui;
@@ -24,11 +24,15 @@ use trackwee::config::{
     ProviderConfig,
 };
 use trackwee::csv_source;
+use trackwee::error::{Error, Result};
+use trackwee::fs_organizer;
+use trackwee::ledger::{content_signature, LedgerTrack, PlaylistLedger, SyncLedger, ThumbStatus};
 use trackwee::models::{Playlist, Track};
 use trackwee::pipeline::{Pipeline, PipelineEvent};
 use trackwee::provider::registry_from_config;
-use trackwee::report::{ReportSummary, TrackStatus};
-use trackwee::spotify::SpotifyClient;
+use trackwee::report::{Report, ReportSummary, TrackStatus};
+use trackwee::spotify::{SpotifyClient, UserPlaylistInfo};
+use trackwee::spotify_oauth;
 use trackwee::youtube::YouTubeClient;
 
 use crate::cli::{describe_error, Cli, NO_PROVIDER_HELP};
@@ -62,6 +66,16 @@ const RED: Color32 = Color32::from_rgb(0xe8, 0x70, 0x64);
 
 /// Dépôt du projet, ouvert depuis la page « Paramètres ».
 const GITHUB_URL: &str = "https://github.com/Batwee/trackwee";
+
+/// Validité d'une application Spotify en mode développement : au-delà, elle doit
+/// être recréée. Sert au compte à rebours affiché dans les Paramètres.
+const SPOTIFY_APP_LIFETIME_DAYS: i64 = 180;
+/// Seuil d'avertissement (popup) avant l'expiration de l'application Spotify.
+const SPOTIFY_APP_WARN_DAYS: i64 = 10;
+
+/// Période de la synchronisation automatique d'arrière-plan (6 heures).
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+const AUTO_SYNC_INTERVAL_SECS: u64 = 6 * 60 * 60;
 
 /// Écart **uniforme** entre toutes les sections, ainsi qu'avec les bords de la
 /// fenêtre. La même valeur est employée partout : entre les blocs d'un panneau
@@ -190,6 +204,24 @@ impl TrackStage {
     }
 }
 
+/// État du dossier d'une playlist vis-à-vis du registre de synchronisation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum FolderState {
+    /// Dossier réel retrouvé (root_path mémorisé, ou nom courant).
+    #[default]
+    Ok,
+    /// Aucun dossier encore créé (premier passage).
+    New,
+    /// Dossier mémorisé introuvable : la synchro auto est mise en pause, aucun
+    /// re-téléchargement n'est déclenché, « Relocaliser » est proposé.
+    Missing,
+    /// Dossier retrouvé à un autre chemin (renommé) grâce à la signature.
+    Relocated,
+}
+
+/// Sous-dossier de cache des vignettes YouTube, dans le dossier de la playlist.
+const THUMBNAIL_DIR: &str = ".thumbnails";
+
 /// Une ligne du tableau : la piste plus l'état d'affichage local.
 struct TrackRow {
     track: Track,
@@ -201,6 +233,14 @@ struct TrackRow {
     source_url: Option<String>,
     /// Re-téléchargement en cours pour cette ligne.
     busy: bool,
+    /// Le fichier local porte déjà un hot cue Serato (lu directement dans le mp3).
+    marked: bool,
+    /// Fichier présent localement mais absent de la playlist Spotify : ajout
+    /// manuel « Local / Hors sync », jamais repris par la synchronisation.
+    local_untracked: bool,
+    /// Fichier apparié à une piste de la playlist par ses tags internes (mp3
+    /// renommé hors du nom attendu) plutôt que par son nom de fichier.
+    matched_by_tag: bool,
 }
 
 impl TrackRow {
@@ -212,6 +252,40 @@ impl TrackRow {
             output_path: None,
             source_url: None,
             busy: false,
+            marked: false,
+            local_untracked: false,
+            matched_by_tag: false,
+        }
+    }
+
+    /// Ligne issue d'une playlist ouverte : les pistes déjà présentes localement
+    /// restent visibles (décochées) pour pouvoir être écoutées ou remplacées.
+    fn from_opened(opened: OpenedTrack) -> Self {
+        let present = opened
+            .output_path
+            .as_deref()
+            .is_some_and(|path| Path::new(path).is_file());
+        let stage = if !present {
+            TrackStage::Waiting
+        } else if opened.status == Some(TrackStatus::Uncertain) {
+            TrackStage::Uncertain
+        } else {
+            TrackStage::Done
+        };
+        Self {
+            track: opened.track,
+            // Seuls les titres manquants sont cochés : « Télécharger » ne reprend
+            // pas les fichiers présents (remplacement via « ↻ Remplacer » ou en
+            // cochant la ligne). Un fichier « Local / Hors sync » n'est jamais
+            // coché : aucune synchronisation ne le concerne.
+            selected: !present && !opened.local_untracked,
+            stage,
+            output_path: if present { opened.output_path } else { None },
+            source_url: opened.source_url,
+            busy: false,
+            marked: present && opened.has_marker,
+            local_untracked: opened.local_untracked,
+            matched_by_tag: opened.matched_by_tag,
         }
     }
 
@@ -244,6 +318,9 @@ enum SourceKind {
     Spotify,
     /// YouTube : métadonnées lues via yt-dlp.
     Youtube,
+    /// Spotify Sync : connexion BYO API en lecture seule, synchronisation des
+    /// playlists du compte avec les dossiers locaux existants.
+    SpotifySync,
 }
 
 impl Default for SourceKind {
@@ -257,6 +334,7 @@ fn source_label(kind: SourceKind) -> &'static str {
     match kind {
         SourceKind::Spotify => "Spotify",
         SourceKind::Youtube => "YouTube",
+        SourceKind::SpotifySync => "Spotify Sync",
     }
 }
 
@@ -268,6 +346,139 @@ enum PlaylistSource {
     Youtube(String),
     /// Playlist déjà résolue (CSV Exportify ou jeu de démonstration).
     Memory(Playlist),
+}
+
+/// Données d'une playlist du compte, calculées hors du fil d'interface.
+struct SyncPlaylistData {
+    info: UserPlaylistInfo,
+    /// Nombre de fichiers audio déjà présents localement pour cette playlist.
+    local_count: usize,
+    /// Le dossier de sortie de la playlist existe-t-il déjà ?
+    folder_exists: bool,
+}
+
+/// Piste d'une playlist ouverte : métadonnées Spotify complétées par l'état
+/// local (fichier déjà téléchargé, statut lu dans le rapport d'exécution).
+///
+/// Les titres déjà présents dans le dossier restent affichés — décochés pour ne
+/// pas être repris par « Télécharger » — afin de pouvoir être remplacés.
+struct OpenedTrack {
+    track: Track,
+    /// Chemin du fichier s'il existe déjà localement (`None` : à télécharger).
+    output_path: Option<String>,
+    /// Statut du dernier rapport (`Uncertain` regroupe aussi les clips).
+    status: Option<TrackStatus>,
+    /// Lien vers la vidéo source, lu dans le rapport.
+    source_url: Option<String>,
+    /// Le fichier local porte déjà un hot cue Serato (lu dans le mp3).
+    has_marker: bool,
+    /// Fichier local absent de la playlist (ajout manuel « Local / Hors sync »).
+    local_untracked: bool,
+    /// Fichier local apparié par ses tags internes, malgré un nom de fichier
+    /// différent du nom attendu (mp3 renommé hors du flux géré).
+    matched_by_tag: bool,
+}
+
+/// Une ligne du tableau des playlists Spotify Sync.
+struct SyncPlaylistRow {
+    info: UserPlaylistInfo,
+    local_count: usize,
+    folder_exists: bool,
+    /// État du dossier déduit du registre (dossier introuvable / déplacé).
+    folder_state: FolderState,
+}
+
+/// Playlist Spotify Sync ouverte en vue détaillée (titres manquants affichés).
+struct SyncOpen {
+    /// Identifiant Spotify de la playlist : clé du registre et de la relocalisation.
+    id: String,
+    /// Nom de la playlist, tel que renvoyé par l'API.
+    name: String,
+    /// Nombre total de titres dans la playlist.
+    total: usize,
+    /// Récupération de la playlist et calcul du diff local en cours.
+    loading: bool,
+    /// État du dossier (introuvable → avertissement + « Relocaliser »).
+    folder_state: FolderState,
+}
+
+/// Jetons d'accès nécessaires aux appels OAuth côté worker.
+#[derive(Debug, Clone)]
+struct SyncCreds {
+    client_id: String,
+    client_secret: Option<String>,
+    access_token: Option<String>,
+    refresh_token: Option<String>,
+    expires_at: u64,
+}
+
+/// État de l'onglet « Spotify Sync » (connexion BYO API, lecture seule).
+struct SpotifySyncState {
+    /// Identifiant d'application saisi par l'utilisateur.
+    client_id: String,
+    /// Secret d'application optionnel (client confidentiel PKCE).
+    client_secret: String,
+    /// Affiche le secret en clair plutôt que masqué.
+    reveal_secret: bool,
+    /// Jeton d'accès courant (persisté pour reprendre la session au lancement).
+    access_token: Option<String>,
+    /// Jeton de rafraîchissement (persisté dans les réglages).
+    refresh_token: Option<String>,
+    /// Horodatage Unix d'expiration du jeton d'accès.
+    token_expires_at: u64,
+    /// Horodatage Unix d'entrée du premier identifiant d'application : point de
+    /// départ du compte à rebours de validité (180 jours).
+    api_created_at: Option<u64>,
+    /// Identifiant d'application auquel se rapporte [`Self::api_created_at`].
+    api_client_id: Option<String>,
+    /// Connexion OAuth en cours (navigateur + serveur de rappel).
+    connecting: bool,
+    /// Jeton d'annulation de la connexion en cours.
+    auth_cancel: Option<CancellationToken>,
+    /// Dernière erreur de connexion.
+    auth_error: Option<String>,
+    /// Playlists récupérées via « Actualiser ».
+    playlists: Vec<SyncPlaylistRow>,
+    /// Récupération des playlists en cours.
+    loading: bool,
+}
+
+impl Default for SpotifySyncState {
+    fn default() -> Self {
+        Self {
+            client_id: String::new(),
+            client_secret: String::new(),
+            reveal_secret: false,
+            access_token: None,
+            refresh_token: None,
+            token_expires_at: 0,
+            api_created_at: None,
+            api_client_id: None,
+            connecting: false,
+            auth_cancel: None,
+            auth_error: None,
+            playlists: Vec::new(),
+            loading: false,
+        }
+    }
+}
+
+impl SpotifySyncState {
+    /// `true` si un jeton d'accès est disponible (éventuellement à rafraîchir).
+    fn is_connected(&self) -> bool {
+        self.access_token.is_some() || self.refresh_token.is_some()
+    }
+
+    /// Construit les identifiants transmis aux tâches de fond.
+    fn credentials(&self) -> SyncCreds {
+        SyncCreds {
+            client_id: self.client_id.trim().to_string(),
+            client_secret: Some(self.client_secret.trim().to_string()),
+            access_token: self.access_token.clone(),
+            refresh_token: self.refresh_token.clone(),
+            expires_at: self.token_expires_at,
+        }
+    }
 }
 
 /// Messages remontés par le worker vers l'interface.
@@ -295,6 +506,54 @@ enum WorkerMessage {
     },
     /// Échec bloquant (métadonnées, providers, configuration…).
     Failed(String),
+    /// Jeton OAuth obtenu ou rafraîchi silencieusement.
+    TokenReady {
+        access_token: String,
+        refresh_token: Option<String>,
+        expires_at: u64,
+    },
+    /// Échec de l'étape OAuth (connexion, rafraîchissement).
+    AuthFailed(String),
+    /// Playlists du compte récupérées (métadonnées seules, lecture seule).
+    SyncPlaylistsLoaded(Vec<SyncPlaylistData>),
+    /// Une playlist a été ouverte : ses titres (présents et manquants) sont
+    /// prêts à l'affichage, accompagnés de l'état du dossier et de l'entrée de
+    /// registre à mémoriser (root_path, signature, inventaire des pistes).
+    SyncPlaylistOpened {
+        name: String,
+        total: usize,
+        tracks: Vec<OpenedTrack>,
+        folder_state: FolderState,
+        ledger: PlaylistLedger,
+    },
+    /// Avancement du marquage Serato : fichiers traités sur le total.
+    MarkersProgress {
+        done: usize,
+        total: usize,
+    },
+    /// Marquage Serato terminé : pistes marquées et échecs.
+    MarkersDone {
+        written: usize,
+        failed: usize,
+        /// Erreur fatale éventuelle (modèles introuvables, fichier illisible).
+        error: Option<String>,
+    },
+    /// Top périodique : déclenche la synchronisation automatique (toutes les 6 h).
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    TrayTick,
+    /// Une synchronisation automatique d'arrière-plan s'est achevée.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    AutoSyncDone {
+        id: String,
+        name: String,
+        /// Fichiers présents localement après l'opération (`None` : inconnu, le
+        /// compteur affiché est conservé — dossier introuvable, synchro en pause).
+        local_count: Option<usize>,
+        /// Titres effectivement téléchargés pendant cette passe.
+        downloaded: usize,
+        /// Message d'erreur éventuel (playlist non synchronisée).
+        error: Option<String>,
+    },
 }
 
 /// État de l'application.
@@ -333,6 +592,53 @@ struct App {
     confirm_stop: bool,
     /// Page « Paramètres » ouverte (langue, lien GitHub, crédits).
     settings_open: bool,
+    /// Avertissement d'expiration de l'application Spotify déjà acquitté.
+    api_warning_dismissed: bool,
+    /// Onglet « Spotify Sync » : connexion BYO API et playlists du compte.
+    spotify_sync: SpotifySyncState,
+    /// Playlist Spotify Sync actuellement ouverte (`None` : liste des playlists).
+    sync_open: Option<SyncOpen>,
+    /// Registre de synchronisation (root_path, signature, inventaire) par
+    /// `playlist_id` : reconnaît un dossier déplacé ou renommé sans re-télécharger.
+    ledger: SyncLedger,
+    /// Dossier réel de la playlist ouverte (cache des vignettes, relocalisation).
+    current_output_dir: Option<String>,
+    /// L'ouverture suivante d'une playlist doit enchaîner le téléchargement
+    /// des titres manquants (bouton « Synchroniser » et synchro automatique).
+    sync_autostart: bool,
+    /// Une analyse de marqueurs Serato est en cours sur la playlist ouverte.
+    markers_running: bool,
+    /// Avancement du marquage en cours : fichiers déjà traités sur le total.
+    markers_done: usize,
+    markers_total: usize,
+    /// Les playlists du compte ont déjà été chargées automatiquement pour cette
+    /// session (évite de relancer une requête à chaque affichage de l'onglet).
+    sync_auto_loaded: bool,
+
+    /// Icône de zone de notification : maintient la synchronisation active
+    /// lorsque la fenêtre est fermée.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    tray: Option<crate::tray::Tray>,
+    /// Empreinte du dernier menu du tray construit (évite les reconstructions
+    /// inutiles à chaque image).
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    tray_signature: Option<String>,
+    /// Fermeture réellement demandée depuis le tray (sinon la fermeture de la
+    /// fenêtre ne fait que masquer l'application).
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    tray_quit: bool,
+    /// Playlists restant à synchroniser en arrière-plan, une à la fois.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    auto_sync: std::collections::VecDeque<UserPlaylistInfo>,
+    /// Une synchronisation d'arrière-plan est en cours.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    auto_sync_busy: bool,
+    /// Identifiants Spotify des playlists dont la synchronisation d'arrière-plan
+    /// a été activée (bouton « Synchroniser » du tableau ou roue du menu de la
+    /// zone de notification). Seules ces playlists figurent dans le menu du tray
+    /// et sont reprises par la synchronisation automatique.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    tray_activated: HashSet<String>,
 
     running: bool,
     playlist_label: String,
@@ -388,6 +694,19 @@ impl App {
         };
         let (sender, receiver) = mpsc::unbounded_channel();
 
+        // Réglages Spotify Sync (identifiants BYO et session) repris du dernier
+        // lancement : la connexion survit à la fermeture de l'application.
+        let spotify_sync = SpotifySyncState {
+            client_id: settings.spotify_client_id.clone().unwrap_or_default(),
+            client_secret: settings.spotify_client_secret.clone().unwrap_or_default(),
+            refresh_token: settings.spotify_refresh_token.clone(),
+            access_token: settings.spotify_access_token.clone(),
+            token_expires_at: settings.spotify_token_expires_at.unwrap_or(0),
+            api_created_at: settings.spotify_api_created_at,
+            api_client_id: settings.spotify_api_client_id.clone(),
+            ..Default::default()
+        };
+
         let mut app = Self {
             runtime,
             url: initial.url.clone().unwrap_or_default(),
@@ -412,6 +731,33 @@ impl App {
             brand_height: 0.0,
             confirm_stop: false,
             settings_open: false,
+            api_warning_dismissed: false,
+            spotify_sync,
+            sync_open: None,
+            ledger: SyncLedger::load(),
+            current_output_dir: None,
+            sync_autostart: false,
+            markers_running: false,
+            markers_done: 0,
+            markers_total: 0,
+            sync_auto_loaded: false,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            tray: None,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            tray_signature: None,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            tray_quit: false,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            auto_sync: std::collections::VecDeque::new(),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            auto_sync_busy: false,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            tray_activated: settings
+                .spotify_sync_activated
+                .clone()
+                .unwrap_or_default()
+                .into_iter()
+                .collect(),
             running: false,
             playlist_label: String::new(),
             total: 0,
@@ -432,6 +778,26 @@ impl App {
                 app.error = Some(message);
             }
         }
+        // Zone de notification : l'application reste active en arrière-plan et
+        // synchronise les playlists périodiquement, même fenêtre fermée.
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        {
+            app.tray = crate::tray::Tray::new(cc.egui_ctx.clone());
+            if app.tray.is_some() {
+                let sender = app.sender.clone();
+                let ctx = cc.egui_ctx.clone();
+                app.runtime.spawn(async move {
+                    loop {
+                        tokio::time::sleep(Duration::from_secs(AUTO_SYNC_INTERVAL_SECS)).await;
+                        if sender.send(WorkerMessage::TrayTick).is_err() {
+                            break;
+                        }
+                        ctx.request_repaint();
+                    }
+                });
+            }
+        }
+
         // macOS : la fenêtre native existe déjà (créée par winit avant ce
         // rappel) ; on aligne sa barre de titre sur le fond de l'application.
         #[cfg(target_os = "macos")]
@@ -459,12 +825,38 @@ impl App {
     ///
     /// Appelé dès qu'un réglage change : les valeurs sont ainsi conservées même
     /// si l'application est fermée brutalement.
-    fn save_settings(&self) {
+    fn save_settings(&mut self) {
+        // Le compte à rebours de validité repart à l'entrée d'un nouvel
+        // identifiant d'application (et s'efface s'il est vidé).
+        let client_id = self.spotify_sync.client_id.trim().to_string();
+        if client_id.is_empty() {
+            self.spotify_sync.api_created_at = None;
+            self.spotify_sync.api_client_id = None;
+        } else if self.spotify_sync.api_client_id.as_deref() != Some(client_id.as_str()) {
+            self.spotify_sync.api_client_id = Some(client_id);
+            self.spotify_sync.api_created_at = Some(unix_now());
+        }
+
+        // Playlists activées : conservées d'un lancement à l'autre (la zone de
+        // notification n'existe que sur macOS/Windows).
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let spotify_sync_activated = Some(self.tray_activated.iter().cloned().collect());
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let spotify_sync_activated = None;
+
         Settings {
             out_dir: Some(self.out_dir.clone()),
             format: Some(self.format),
             concurrency: Some(self.concurrency),
             lang: Some(current_lang()),
+            spotify_client_id: Some(self.spotify_sync.client_id.clone()),
+            spotify_client_secret: Some(self.spotify_sync.client_secret.clone()),
+            spotify_refresh_token: self.spotify_sync.refresh_token.clone(),
+            spotify_access_token: self.spotify_sync.access_token.clone(),
+            spotify_token_expires_at: Some(self.spotify_sync.token_expires_at),
+            spotify_api_created_at: self.spotify_sync.api_created_at,
+            spotify_api_client_id: self.spotify_sync.api_client_id.clone(),
+            spotify_sync_activated,
         }
         .save();
     }
@@ -561,12 +953,12 @@ impl App {
             let url = self.url.trim().to_string();
             match self.source {
                 SourceKind::Youtube => PlaylistSource::Youtube(url),
-                SourceKind::Spotify => PlaylistSource::Spotify(url),
+                SourceKind::Spotify | SourceKind::SpotifySync => PlaylistSource::Spotify(url),
             }
         } else {
             let message = match self.source {
                 SourceKind::Youtube => tr("Collez le lien d'une playlist YouTube pour commencer."),
-                SourceKind::Spotify => {
+                SourceKind::Spotify | SourceKind::SpotifySync => {
                     tr("Déposez un fichier CSV Exportify ou renseignez une URL Spotify.")
                 }
             };
@@ -584,9 +976,13 @@ impl App {
         }
 
         for row in &mut self.rows {
-            row.stage = TrackStage::Waiting;
+            if row.selected {
+                row.stage = TrackStage::Waiting;
+            }
         }
-        self.done = 0;
+        // La progression part des fichiers déjà présents (0 pour un CSV neuf) :
+        // la barre n'atteint 100 % que lorsque toute la playlist est en local.
+        self.done = self.rows.iter().filter(|row| row.has_file()).count();
         self.summary = None;
         self.report_dir = None;
         self.running = true;
@@ -673,6 +1069,176 @@ impl App {
                     }
                     self.error = Some(message.clone());
                     self.set_toast(ctx, message);
+                }
+                WorkerMessage::TokenReady {
+                    access_token,
+                    refresh_token,
+                    expires_at,
+                } => {
+                    self.spotify_sync.access_token = Some(access_token);
+                    if refresh_token.is_some() {
+                        self.spotify_sync.refresh_token = refresh_token;
+                    }
+                    self.spotify_sync.token_expires_at = expires_at;
+                    self.spotify_sync.connecting = false;
+                    self.spotify_sync.auth_cancel = None;
+                    self.spotify_sync.auth_error = None;
+                    // Nouvelle connexion : l'onglet rechargera la liste du compte.
+                    self.sync_auto_loaded = false;
+                    self.save_settings();
+                    self.set_toast(ctx, tr("Connexion Spotify réussie."));
+                }
+                WorkerMessage::AuthFailed(message) => {
+                    self.spotify_sync.connecting = false;
+                    self.spotify_sync.auth_cancel = None;
+                    self.spotify_sync.loading = false;
+                    // Une ouverture de playlist qui échoue ne doit pas laisser
+                    // la vue détaillée bloquée sur « Chargement… ».
+                    if let Some(open) = self.sync_open.as_mut() {
+                        open.loading = false;
+                    }
+                    // Message vide : annulation volontaire, aucune erreur à afficher.
+                    if !message.is_empty() {
+                        self.spotify_sync.auth_error = Some(message.clone());
+                        self.set_toast(ctx, message);
+                    }
+                }
+                WorkerMessage::SyncPlaylistsLoaded(data) => {
+                    self.spotify_sync.loading = false;
+                    let states: Vec<FolderState> = data
+                        .iter()
+                        .map(|entry| self.folder_state_for(&entry.info.id, &entry.info.name))
+                        .collect();
+                    self.spotify_sync.playlists = data
+                        .into_iter()
+                        .zip(states)
+                        .map(|(entry, folder_state)| SyncPlaylistRow {
+                            info: entry.info,
+                            local_count: entry.local_count,
+                            folder_exists: entry.folder_exists,
+                            folder_state,
+                        })
+                        .collect();
+                    let count = self.spotify_sync.playlists.len();
+                    self.set_toast(
+                        ctx,
+                        tr_fmt("{} playlist(s) récupérée(s).", &[&count]),
+                    );
+                }
+                WorkerMessage::SyncPlaylistOpened {
+                    name,
+                    total,
+                    tracks,
+                    folder_state,
+                    ledger,
+                } => {
+                    // La playlist ouverte devient la liste affichée : tous ses
+                    // titres, avec leur état local (présent / à télécharger).
+                    if let Some(open) = self.sync_open.as_mut() {
+                        open.name = name.clone();
+                        open.total = total;
+                        open.loading = false;
+                        open.folder_state = folder_state;
+                    }
+                    // Dossier réel + inventaire mémorisés : un dossier renommé ou
+                    // déplacé sera reconnu au prochain passage (aucun re-téléchargement).
+                    self.current_output_dir = Some(ledger.root_path.clone());
+                    self.ledger.upsert(ledger);
+                    self.ledger.save();
+                    self.playlist_label = name.clone();
+                    let playlist = Playlist {
+                        name,
+                        declared_track_count: Some(total as u32),
+                        tracks: tracks.iter().map(|opened| opened.track.clone()).collect(),
+                        ..Default::default()
+                    };
+                    self.playlist = Some(playlist);
+                    self.rows = tracks.into_iter().map(TrackRow::from_opened).collect();
+                    self.started.clear();
+                    // La progression part des fichiers déjà présents : la barre
+                    // n'atteint 100 % qu'une fois toute la playlist en local.
+                    self.total = self.rows.len();
+                    self.done = self.rows.iter().filter(|row| row.has_file()).count();
+                    self.summary = None;
+                    // Bouton « Synchroniser » : enchaîne le téléchargement des
+                    // seuls titres manquants dès que le diff local est connu.
+                    // Dossier introuvable : la synchro est mise en pause par
+                    // sécurité (aucun re-téléchargement, « Relocaliser » proposé).
+                    if std::mem::take(&mut self.sync_autostart)
+                        && folder_state != FolderState::Missing
+                        && self.rows.iter().any(|row| row.selected)
+                    {
+                        self.start(ctx);
+                    }
+                }
+                WorkerMessage::MarkersProgress { done, total } => {
+                    self.markers_done = done;
+                    self.markers_total = total;
+                }
+                WorkerMessage::MarkersDone {
+                    written,
+                    failed,
+                    error,
+                } => {
+                    self.markers_running = false;
+                    self.markers_done = 0;
+                    self.markers_total = 0;
+                    // Marquage réussi sur toute la sélection : les lignes locales
+                    // portent désormais un hot cue (le bouton passe à « Recalculer »).
+                    if error.is_none() && failed == 0 && written > 0 {
+                        for row in &mut self.rows {
+                            if row.has_file() {
+                                row.marked = true;
+                            }
+                        }
+                    }
+                    let message = match error {
+                        Some(detail) => tr_fmt("Marqueur : {}", &[&detail]),
+                        None if failed == 0 => {
+                            tr_fmt("Marqueur : {} piste(s) marquée(s).", &[&written])
+                        }
+                        None => tr_fmt(
+                            "Marqueur : {} piste(s) marquée(s), {} échec(s).",
+                            &[&written, &failed],
+                        ),
+                    };
+                    self.set_toast(ctx, message);
+                }
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
+                WorkerMessage::TrayTick => {
+                    self.start_auto_sync(ctx);
+                }
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
+                WorkerMessage::AutoSyncDone {
+                    id,
+                    name,
+                    local_count,
+                    downloaded,
+                    error,
+                } => {
+                    self.auto_sync_busy = false;
+                    if let (Some(row), Some(local_count)) = (
+                        self.spotify_sync
+                            .playlists
+                            .iter_mut()
+                            .find(|row| row.info.id == id),
+                        local_count,
+                    ) {
+                        row.local_count = local_count;
+                    }
+                    if let Some(message) = error {
+                        self.set_toast(ctx, message);
+                    } else if downloaded > 0 {
+                        self.set_toast(
+                            ctx,
+                            tr_fmt(
+                                "{} : {} titre(s) récupéré(s) en arrière-plan.",
+                                &[&name, &downloaded],
+                            ),
+                        );
+                    }
+                    // Passe à la playlist suivante de la file, s'il en reste.
+                    self.advance_auto_sync(ctx);
                 }
             }
         }
@@ -1058,6 +1624,16 @@ impl App {
                 });
         }
 
+        // Onglet « Spotify Sync » : panneau dédié (connexion BYO API, playlists
+        // du compte, diff local et téléchargement des manquants).
+        if self.source == SourceKind::SpotifySync {
+            // À la première ouverture de l'onglet, les playlists sont chargées
+            // automatiquement : la liste s'affiche sans passer par « Actualiser ».
+            self.maybe_autoload_sync_playlists(ctx);
+            self.spotify_sync_body(ui, ctx);
+            return;
+        }
+
         if self.rows.is_empty() {
             // Aucune playlist : les boutons de chargement sont placés
             // juste au-dessus de la zone de dépôt.
@@ -1070,6 +1646,1090 @@ impl App {
             self.progress(ui);
             self.track_table(ui, ctx);
         }
+    }
+
+    // ----- Onglet « Spotify Sync » (BYO API, lecture seule) ----------------
+
+    /// Contenu de l'onglet : liste des playlists du compte, ou vue détaillée
+    /// d'une playlist ouverte (titres manquants + téléchargement). La connexion
+    /// BYO API se règle depuis la page « Paramètres ».
+    fn spotify_sync_body(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if self.sync_open.is_some() {
+            self.spotify_sync_detail(ui, ctx);
+        } else {
+            self.spotify_sync_table(ui, ctx);
+        }
+    }
+
+    /// Vue détaillée d'une playlist : en-tête (retour + compteurs), progression
+    /// et tableau des titres manquants (mêmes composants que les autres écrans).
+    fn spotify_sync_detail(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let (name, total, loading, folder_state) = match self.sync_open.as_ref() {
+            Some(open) => (open.name.clone(), open.total, open.loading, open.folder_state),
+            None => return,
+        };
+        let running = self.running;
+        // Nombre de titres réellement à télécharger (les fichiers déjà présents
+        // restent affichés mais ne comptent pas comme manquants).
+        let to_download = self.rows.iter().filter(|row| !row.has_file()).count();
+        // Titres dont le mp3 porte déjà un hot cue Serato (lu dans le fichier).
+        let marked_count = self.rows.iter().filter(|row| row.marked).count();
+        let total_rows = self.rows.len();
+        let mut back = false;
+        let mut markers = false;
+        // Actions différées de l'en-tête : relocalisation du dossier et
+        // réparation des miniatures (jamais des MP3).
+        let mut relocalize = false;
+        let mut repair_thumbnails = false;
+        // Au moins une piste a un lien source : la réparation des miniatures a un
+        // sens (elle ne touche jamais aux fichiers audio).
+        let has_sources = self.rows.iter().any(|row| row.source_url.is_some());
+        // Le bouton « Marqueur » n'apparaît qu'une fois toute la playlist en
+        // local. Il reste visible (grisé) pendant le marquage pour ne pas faire
+        // sauter l'en-tête ; la barre de progression montre alors l'avancement.
+        let markers_running = self.markers_running;
+        let can_mark = !running && to_download == 0 && !self.rows.is_empty();
+        // Tous les titres locaux portent déjà un hot cue : le bouton devient
+        // « Recalculer » (relance possible pour corriger d'anciennes positions).
+        let all_marked = to_download == 0 && total_rows > 0 && marked_count == total_rows;
+
+        section_frame()
+            .inner_margin(egui::Margin::same(16.0))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if styled_button(ui, tr("Retour"), GHOST_BUTTON, !running).clicked() {
+                        back = true;
+                    }
+                    ui.add_space(6.0);
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(&name).size(14.0).strong().color(WHITE),
+                        );
+                        let subtitle = if loading {
+                            tr("Chargement de la playlist…").to_string()
+                        } else if to_download == 0 {
+                            tr_fmt(
+                                "{} titre(s), {} déjà marqué(s).",
+                                &[&total, &marked_count],
+                            )
+                        } else {
+                            tr_fmt(
+                                "{} titre(s) au total, {} à télécharger.",
+                                &[&total, &to_download],
+                            )
+                        };
+                        ui.label(RichText::new(subtitle).size(11.0).color(MUTED));
+                    });
+                    if can_mark {
+                        ui.add_space(12.0);
+                        if markers_running {
+                            ui.spinner();
+                        }
+                        let style = if markers_running || all_marked {
+                            GHOST_BUTTON
+                        } else {
+                            PRIMARY_BUTTON
+                        };
+                        let label = if all_marked {
+                            tr("Recalculer")
+                        } else {
+                            tr("Marqueur")
+                        };
+                        if styled_button(ui, label, style, !markers_running).clicked() {
+                            markers = true;
+                        }
+                    }
+                    if !loading && has_sources {
+                        ui.add_space(8.0);
+                        if styled_button(ui, tr("Réparer miniatures"), GHOST_BUTTON, !running)
+                            .clicked()
+                        {
+                            repair_thumbnails = true;
+                        }
+                    }
+                });
+            });
+
+        // Avertissement nuancé : le dossier mémorisé a bougé (déplacé, renommé
+        // ou supprimé). La synchro auto est en pause par sécurité — aucun
+        // re-téléchargement — et l'utilisateur peut relocaliser le dossier.
+        if matches!(folder_state, FolderState::Missing | FolderState::Relocated) {
+            let (title, detail, color) = if folder_state == FolderState::Relocated {
+                (
+                    tr("Dossier retrouvé sous un autre nom"),
+                    tr("Le dossier mémorisé a été renommé ; son contenu a été réassocié par sa signature. Aucun fichier n'a été re-téléchargé."),
+                    SKY,
+                )
+            } else {
+                (
+                    tr("Dossier introuvable"),
+                    tr("Le dossier mémorisé est absent (déplacé ou supprimé). La synchronisation automatique est mise en pause par sécurité : aucun fichier n'est re-téléchargé. Relocalisez le dossier pour vérifier ce qui est déjà présent."),
+                    AMBER,
+                )
+            };
+            section_frame().show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(title).size(12.0).strong().color(color));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if styled_button(ui, tr("Relocaliser"), GHOST_BUTTON, !running).clicked() {
+                            relocalize = true;
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                ui.label(RichText::new(detail).size(11.0).color(MUTED));
+            });
+        }
+
+        if back {
+            self.close_sync_playlist();
+            return;
+        }
+        if relocalize {
+            self.relocalize_sync_playlist(ctx);
+        }
+        if repair_thumbnails {
+            self.spawn_thumbnail_repair(ctx);
+        }
+        if markers {
+            self.spawn_markers(ctx);
+        }
+        if loading {
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(
+                    RichText::new(tr("Récupération des titres de la playlist…"))
+                        .size(12.0)
+                        .color(WHITE),
+                );
+            });
+            return;
+        }
+        if self.rows.is_empty() {
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new(tr("Cette playlist ne contient aucun titre."))
+                    .size(12.0)
+                    .color(MUTED),
+            );
+            return;
+        }
+
+        self.progress(ui);
+        self.track_table(ui, ctx);
+    }
+
+    /// Referme la vue détaillée et revient à la liste des playlists.
+    fn close_sync_playlist(&mut self) {
+        if self.running {
+            return;
+        }
+        self.sync_open = None;
+        self.rows.clear();
+        self.started.clear();
+        self.playlist = None;
+        self.playlist_label.clear();
+        self.total = 0;
+        self.done = 0;
+        self.summary = None;
+        self.error = None;
+        self.current_output_dir = None;
+    }
+
+    /// État du dossier d'une playlist d'après le registre et le nom courant.
+    ///
+    /// Le nom de dossier dérive du **nom** de la playlist : si l'utilisateur
+    /// renomme le dossier, on retombe sur `root_path` mémorisé. Dossier mémorisé
+    /// absent mais dossier dérivé présent → renommé (relocalisé) ; les deux
+    /// absents → dossier introuvable (synchro en pause, « Relocaliser » proposé).
+    fn folder_state_for(&self, playlist_id: &str, name: &str) -> FolderState {
+        let derived = Path::new(&self.out_dir)
+            .join(fs_organizer::playlist_directory_name(name, false));
+        match self.ledger.entry(playlist_id) {
+            Some(entry) if !entry.root_path.is_empty() => {
+                if Path::new(&entry.root_path).is_dir() {
+                    FolderState::Ok
+                } else if derived.is_dir() {
+                    FolderState::Relocated
+                } else {
+                    FolderState::Missing
+                }
+            }
+            _ => {
+                if derived.is_dir() {
+                    FolderState::Ok
+                } else {
+                    FolderState::New
+                }
+            }
+        }
+    }
+
+    /// Carte de configuration BYO API : identifiants, URI de redirection, guide.
+    fn spotify_sync_config(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let running = self.running;
+        let connected = self.spotify_sync.is_connected();
+        let connecting = self.spotify_sync.connecting;
+        let mut changed = false;
+
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(tr("Connexion Spotify (BYO API)"))
+                        .size(14.0)
+                        .strong()
+                        .color(WHITE),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (text, color) = if connected {
+                        (tr("Connecté"), VIOLET)
+                    } else {
+                        (tr("Non connecté"), MUTED)
+                    };
+                    badge(ui, text, color);
+                });
+            });
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(tr("Connectez votre propre application Spotify : lecture seule de vos playlists. Aucun téléchargement ne passe par l'API Spotify."))
+                    .size(11.0)
+                    .color(MUTED),
+            );
+
+            ui.add_space(10.0);
+            ui.label(RichText::new(tr("Client ID")).size(11.0).color(MUTED));
+            if ui
+                .add_enabled(
+                    !running,
+                    egui::TextEdit::singleline(&mut self.spotify_sync.client_id)
+                        .desired_width(ui.available_width())
+                        .font(egui::TextStyle::Small),
+                )
+                .changed()
+            {
+                changed = true;
+            }
+
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(tr("Client Secret (facultatif)"))
+                    .size(11.0)
+                    .color(MUTED),
+            );
+            let reveal = self.spotify_sync.reveal_secret;
+            if ui
+                .add_enabled(
+                    !running,
+                    egui::TextEdit::singleline(&mut self.spotify_sync.client_secret)
+                        .password(!reveal)
+                        .desired_width(ui.available_width())
+                        .font(egui::TextStyle::Small),
+                )
+                .changed()
+            {
+                changed = true;
+            }
+            if ui
+                .add_enabled(
+                    !running,
+                    egui::Checkbox::new(&mut self.spotify_sync.reveal_secret, tr("Afficher")),
+                )
+                .changed()
+            {
+                changed = true;
+            }
+
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new(tr(
+                    "URI de redirection à déclarer dans le tableau de bord Spotify :",
+                ))
+                .size(11.0)
+                .color(MUTED),
+            );
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                egui::Frame::none()
+                    .fill(BLACK.gamma_multiply(0.45))
+                    .rounding(Rounding::same(6.0))
+                    .inner_margin(egui::Margin::symmetric(8.0, 6.0))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(spotify_oauth::REDIRECT_URI)
+                                .size(11.0)
+                                .monospace()
+                                .color(VIOLET_TEXT),
+                        );
+                    });
+                if styled_button(ui, tr("Copier"), GHOST_BUTTON, true).clicked() {
+                    ctx.copy_text(spotify_oauth::REDIRECT_URI.to_string());
+                    self.set_toast(ctx, tr("URI de redirection copiée."));
+                }
+            });
+
+            ui.add_space(8.0);
+            ui.collapsing(tr("Mini-guide"), |ui| {
+                ui.label(
+                    RichText::new(tr("Nom conseillé : TrackWee Sync"))
+                        .size(11.0)
+                        .color(MUTED),
+                );
+                ui.label(
+                    RichText::new(tr(
+                        "Description : Read-only utility to view and compare playlist tracks locally",
+                    ))
+                    .size(11.0)
+                    .color(MUTED),
+                );
+                ui.label(
+                    RichText::new(tr(
+                        "Ajoutez l'URI de redirection ci-dessus dans votre application Spotify, puis autorisez l'accès.",
+                    ))
+                    .size(11.0)
+                    .color(MUTED),
+                );
+            });
+
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if connecting {
+                    ui.spinner();
+                    ui.label(
+                        RichText::new(tr("Connexion en cours…"))
+                            .size(12.0)
+                            .color(WHITE),
+                    );
+                    if styled_button(ui, tr("Annuler"), GHOST_BUTTON, true).clicked() {
+                        if let Some(token) = &self.spotify_sync.auth_cancel {
+                            token.cancel();
+                        }
+                    }
+                } else if connected {
+                    if styled_button(ui, tr("Déconnecter"), danger_button(), !running).clicked() {
+                        self.disconnect_spotify(ctx);
+                    }
+                } else {
+                    let can_connect = !running && !self.spotify_sync.client_id.trim().is_empty();
+                    if styled_button(ui, tr("Se connecter"), PRIMARY_BUTTON, can_connect).clicked() {
+                        self.start_spotify_auth(ctx);
+                    }
+                }
+            });
+
+            if let Some(created_at) = self.spotify_sync.api_created_at {
+                let days = days_until_api_expiry(created_at);
+                let color = if days <= 0 {
+                    RED
+                } else if days <= SPOTIFY_APP_WARN_DAYS {
+                    AMBER
+                } else {
+                    MUTED
+                };
+                let text = if days <= 0 {
+                    tr("Application Spotify arrivée à expiration : recréez-la, puis reconnectez-vous.")
+                        .to_string()
+                } else {
+                    tr_fmt(
+                        "Validité de l'application Spotify : {} jour(s) restant(s) sur 180.",
+                        &[&days],
+                    )
+                };
+                ui.add_space(6.0);
+                ui.label(RichText::new(text).size(11.0).color(color));
+            }
+
+            if let Some(error) = self.spotify_sync.auth_error.clone() {
+                ui.add_space(6.0);
+                ui.label(RichText::new(error).size(11.0).color(RED));
+            }
+        });
+
+        if changed {
+            self.save_settings();
+        }
+    }
+
+    /// Tableau des playlists du compte : compteurs, diff local et bouton
+    /// « Ouvrir » (aucune synchronisation ne démarre sans ouvrir une playlist).
+    ///
+    /// Les playlists dont la synchronisation d'arrière-plan est activée sont
+    /// mises en évidence (ligne teintée « violet », pastille et bouton
+    /// « Désactiver ») ; les autres affichent « Synchroniser ».
+    fn spotify_sync_table(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let connected = self.spotify_sync.is_connected();
+        let loading = self.spotify_sync.loading;
+        let running = self.running;
+        let mut refresh = false;
+        // Ouvrir une playlist déclenche une tâche de fond : l'action est
+        // différée pour ne pas emprunter `self` pendant l'itération.
+        let mut open_playlist: Option<UserPlaylistInfo> = None;
+        // Même principe pour « Synchroniser » : ouverture puis téléchargement
+        // automatique des titres manquants.
+        let mut sync_playlist: Option<UserPlaylistInfo> = None;
+        // Désactivation d'une playlist déjà synchronisée (quitte le menu du tray).
+        let mut deactivate_playlist: Option<UserPlaylistInfo> = None;
+
+        // Ordre d'affichage : les playlists synchronisées en tête, puis par
+        // nombre de titres décroissant (le plus grand en premier).
+        let mut order: Vec<usize> = (0..self.spotify_sync.playlists.len()).collect();
+        order.sort_by(|&a, &b| {
+            let left = &self.spotify_sync.playlists[a];
+            let right = &self.spotify_sync.playlists[b];
+            let active_left = self.playlist_activated(&left.info.id);
+            let active_right = self.playlist_activated(&right.info.id);
+            active_right
+                .cmp(&active_left)
+                .then_with(|| right.info.track_count.cmp(&left.info.track_count))
+        });
+
+        // Indices de grille (en-tête compris) des playlists activées : sert au
+        // teintage de la ligne par `with_row_color`.
+        let activated_rows: HashSet<usize> = order
+            .iter()
+            .enumerate()
+            .filter(|(_, &index)| {
+                self.playlist_activated(&self.spotify_sync.playlists[index].info.id)
+            })
+            .map(|(position, _)| position + 1)
+            .collect();
+
+        section_frame()
+            .inner_margin(egui::Margin::same(16.0))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(tr("Playlists du compte"))
+                            .size(14.0)
+                            .strong()
+                            .color(WHITE),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if styled_button(
+                            ui,
+                            tr("Actualiser"),
+                            GHOST_BUTTON,
+                            connected && !loading && !running,
+                        )
+                        .clicked()
+                        {
+                            refresh = true;
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(tr(
+                        "Synchronisation en lecture seule — le dossier de chaque playlist est créé ou complété dans votre dossier de sortie.",
+                    ))
+                    .size(11.0)
+                    .color(MUTED),
+                );
+                ui.label(
+                    RichText::new(tr(
+                        "Les playlists synchronisées en arrière-plan sont surlignées : « Désactiver » les retire du menu et de la synchro automatique.",
+                    ))
+                    .size(11.0)
+                    .color(VIOLET_TEXT),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(tr(
+                        "Règle de synchronisation : l'état local (nombre et noms de fichiers, complétés par une signature) est comparé à la playlist. Un fichier téléchargé hors du flux géré, ou non reconnu comme déjà présent, peut être re-téléchargé ; les fichiers locaux absents de la playlist restent « Local / Hors sync » et ne sont jamais supprimés automatiquement.",
+                    ))
+                    .size(11.0)
+                    .color(MUTED),
+                );
+                ui.add_space(10.0);
+
+                if !connected {
+                    ui.label(RichText::new(tr("Non connecté")).size(12.0).color(MUTED));
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(tr(
+                            "Connectez votre compte Spotify depuis les Paramètres pour afficher vos playlists.",
+                        ))
+                        .size(11.0)
+                        .color(MUTED),
+                    );
+                    ui.add_space(8.0);
+                    if styled_button(ui, tr("Ouvrir les Paramètres"), PRIMARY_BUTTON, true).clicked()
+                    {
+                        self.settings_open = true;
+                    }
+                    return;
+                }
+                if loading {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(
+                            RichText::new(tr("Chargement des playlists…"))
+                                .size(12.0)
+                                .color(WHITE),
+                        );
+                    });
+                    return;
+                }
+                if self.spotify_sync.playlists.is_empty() {
+                    ui.label(
+                        RichText::new(tr(
+                            "Cliquez sur « Actualiser » pour charger vos playlists Spotify.",
+                        ))
+                        .size(12.0)
+                        .color(MUTED),
+                    );
+                    return;
+                }
+
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let row_colors = activated_rows.clone();
+                        egui::Grid::new("sync_playlists")
+                            .num_columns(6)
+                            .min_col_width(24.0)
+                            .spacing([8.0, 8.0])
+                            .with_row_color(move |row, style| {
+                                if row_colors.contains(&row) {
+                                    // Teinte violette : la ligne activée se détache.
+                                    Some(VIOLET.gamma_multiply(0.18))
+                                } else if row % 2 == 1 {
+                                    Some(style.visuals.faint_bg_color)
+                                } else {
+                                    None
+                                }
+                            })
+                            .show(ui, |ui| {
+                                header_label(ui, tr("PLAYLIST"));
+                                header_label(ui, tr("PROPRIÉTAIRE"));
+                                header_label(ui, tr("TITRES"));
+                                header_label(ui, tr("EN LOCAL"));
+                                header_label(ui, "");
+                                header_label(ui, "");
+                                ui.end_row();
+
+                                for &index in &order {
+                                    let row = &self.spotify_sync.playlists[index];
+                                    let is_active = self.playlist_activated(&row.info.id);
+                                    ui.vertical(|ui| {
+                                        ui.add_sized(
+                                            [220.0, 18.0],
+                                            egui::Label::new(
+                                                RichText::new(&row.info.name)
+                                                    .color(if is_active { VIOLET_TEXT } else { WHITE })
+                                                    .size(13.0),
+                                            )
+                                            .truncate(),
+                                        );
+                                        if is_active {
+                                            ui.label(
+                                                RichText::new(tr("● Synchronisation activée"))
+                                                    .size(10.0)
+                                                    .color(VIOLET_TEXT),
+                                            );
+                                        } else {
+                                            let (status, color) = match row.folder_state {
+                                                FolderState::Missing => {
+                                                    (tr("Dossier introuvable"), AMBER)
+                                                }
+                                                FolderState::Relocated => {
+                                                    (tr("Dossier renommé"), SKY)
+                                                }
+                                                _ if row.folder_exists => {
+                                                    (tr("Dossier existant"), MUTED)
+                                                }
+                                                _ => (tr("Nouveau dossier"), VIOLET_TEXT),
+                                            };
+                                            ui.label(RichText::new(status).size(10.0).color(color));
+                                        }
+                                    });
+                                    let owner = row.info.owner.clone().unwrap_or_else(|| "—".to_string());
+                                    ui.add_sized(
+                                        [120.0, 18.0],
+                                        egui::Label::new(
+                                            RichText::new(owner).size(12.0).color(MUTED),
+                                        )
+                                        .truncate(),
+                                    );
+                                    ui.label(
+                                        RichText::new(row.info.track_count.to_string())
+                                            .size(12.0)
+                                            .color(MUTED),
+                                    );
+                                    ui.label(
+                                        RichText::new(row.local_count.to_string())
+                                            .size(12.0)
+                                            .color(MUTED),
+                                    );
+                                    if styled_button(
+                                        ui,
+                                        tr("Ouvrir"),
+                                        GHOST_BUTTON,
+                                        !loading && !running,
+                                    )
+                                    .clicked()
+                                    {
+                                        open_playlist = Some(row.info.clone());
+                                    }
+                                    if is_active {
+                                        if styled_button(
+                                            ui,
+                                            tr("Désactiver"),
+                                            danger_button(),
+                                            !loading && !running,
+                                        )
+                                        .clicked()
+                                        {
+                                            deactivate_playlist = Some(row.info.clone());
+                                        }
+                                    } else if styled_button(
+                                        ui,
+                                        tr("Synchroniser"),
+                                        PRIMARY_BUTTON,
+                                        !loading && !running,
+                                    )
+                                    .clicked()
+                                    {
+                                        sync_playlist = Some(row.info.clone());
+                                    }
+                                    ui.end_row();
+                                }
+                            });
+                    });
+            });
+
+        if refresh {
+            self.refresh_sync_playlists(ctx);
+        }
+        if let Some(info) = open_playlist {
+            self.open_sync_playlist(ctx, info);
+        }
+        if let Some(info) = sync_playlist {
+            self.sync_playlist_now(ctx, info);
+        }
+        if let Some(info) = deactivate_playlist {
+            self.deactivate_sync_playlist(ctx, info);
+        }
+    }
+
+    /// Démarre le flux OAuth PKCE : ouvre le navigateur puis attend le rappel
+    /// local, sans jamais bloquer la boucle de rendu.
+    fn start_spotify_auth(&mut self, ctx: &egui::Context) {
+        if self.spotify_sync.connecting {
+            return;
+        }
+        let client_id = self.spotify_sync.client_id.trim().to_string();
+        if client_id.is_empty() {
+            let message = tr("Renseignez un Client ID avant de vous connecter.").to_string();
+            self.spotify_sync.auth_error = Some(message.clone());
+            self.set_toast(ctx, message);
+            return;
+        }
+        let client_secret = self.spotify_sync.client_secret.trim().to_string();
+        let pkce = spotify_oauth::generate_pkce();
+        let state = spotify_oauth::new_state();
+        let url = spotify_oauth::authorize_url(&client_id, &pkce, &state);
+        let cancel = CancellationToken::new();
+
+        self.spotify_sync.auth_cancel = Some(cancel.clone());
+        self.spotify_sync.connecting = true;
+        self.spotify_sync.auth_error = None;
+        // L'identifiant est conservé dès maintenant : il survit ainsi au
+        // redémarrage même si l'autorisation est finalement refusée.
+        self.save_settings();
+
+        let sender = self.sender.clone();
+        let ctx = ctx.clone();
+        open_url(&url);
+        self.runtime.spawn(async move {
+            let outcome = async {
+                let code =
+                    spotify_oauth::await_redirect(&state, Duration::from_secs(300), &cancel).await?;
+                let http = spotify_oauth::http_client()?;
+                spotify_oauth::exchange_code(
+                    &http,
+                    &client_id,
+                    Some(client_secret.as_str()),
+                    &code,
+                    &pkce.verifier,
+                )
+                .await
+            }
+            .await;
+
+            let message = match outcome {
+                Ok(set) => WorkerMessage::TokenReady {
+                    access_token: set.access_token,
+                    refresh_token: set.refresh_token,
+                    expires_at: set.expires_at,
+                },
+                // Chaîne vide : annulation par l'utilisateur (aucune erreur à afficher).
+                Err(_) if cancel.is_cancelled() => WorkerMessage::AuthFailed(String::new()),
+                Err(error) => WorkerMessage::AuthFailed(describe_error(&error)),
+            };
+            let _ = sender.send(message);
+            ctx.request_repaint();
+        });
+    }
+
+    /// Oublie les jetons locaux (aucune révocation côté serveur).
+    fn disconnect_spotify(&mut self, ctx: &egui::Context) {
+        self.spotify_sync.access_token = None;
+        self.spotify_sync.refresh_token = None;
+        self.spotify_sync.token_expires_at = 0;
+        self.spotify_sync.playlists.clear();
+        self.spotify_sync.auth_error = None;
+        // Une reconnexion éventuelle rechargera la liste du compte.
+        self.sync_auto_loaded = false;
+        self.save_settings();
+        self.set_toast(
+            ctx,
+            tr("Déconnecté : les jetons locaux ont été supprimés."),
+        );
+    }
+
+    /// Charge les playlists du compte à la **première** ouverture de l'onglet
+    /// « Spotify Sync » : la liste s'affiche directement, sans clic sur
+    /// « Actualiser ». Une seule tentative par session (le bouton « Actualiser »
+    /// reste disponible pour forcer une mise à jour).
+    fn maybe_autoload_sync_playlists(&mut self, ctx: &egui::Context) {
+        if self.sync_auto_loaded || !self.spotify_sync.is_connected() {
+            return;
+        }
+        self.sync_auto_loaded = true;
+        if self.spotify_sync.playlists.is_empty()
+            && !self.spotify_sync.loading
+            && !self.running
+        {
+            self.refresh_sync_playlists(ctx);
+        }
+    }
+
+    /// Récupère les playlists du compte (métadonnées seules) en tâche de fond.
+    fn refresh_sync_playlists(&mut self, ctx: &egui::Context) {
+        if self.spotify_sync.loading || self.running || !self.spotify_sync.is_connected() {
+            return;
+        }
+        self.spotify_sync.loading = true;
+        self.spotify_sync.auth_error = None;
+
+        let creds = self.spotify_sync.credentials();
+        let config = self.build_config();
+        let root = config.out_dir.clone();
+        let ascii = config.ascii_filenames;
+        let extension = config.format.extension().unwrap_or("mp3").to_string();
+        let sender = self.sender.clone();
+        let ctx = ctx.clone();
+        self.runtime.spawn(async move {
+            let message = run_sync_playlists(creds, root, ascii, extension, sender.clone()).await;
+            let _ = sender.send(message);
+            ctx.request_repaint();
+        });
+    }
+
+    /// Ouvre une playlist : récupère ses titres et calcule le diff local en
+    /// tâche de fond, puis bascule sur la vue détaillée (aucune synchro
+    /// automatique — c'est le bouton « Télécharger » qui agit).
+    fn open_sync_playlist(&mut self, ctx: &egui::Context, info: UserPlaylistInfo) {
+        if self.running || self.sync_open.is_some() {
+            return;
+        }
+        if !self.spotify_sync.is_connected() {
+            let message = tr("Non connecté").to_string();
+            self.error = Some(message.clone());
+            self.set_toast(ctx, message);
+            return;
+        }
+
+        self.error = None;
+        self.rows.clear();
+        self.started.clear();
+        self.playlist = None;
+        self.playlist_label.clear();
+        self.total = 0;
+        self.done = 0;
+        self.summary = None;
+        self.current_output_dir = None;
+        self.sync_open = Some(SyncOpen {
+            id: info.id.clone(),
+            name: info.name.clone(),
+            total: info.track_count as usize,
+            loading: true,
+            folder_state: FolderState::Ok,
+        });
+
+        // Entrée de registre existante : fournit `root_path` (dossier renommé)
+        // et la signature attendue (dossier déplacé) pour éviter de tout
+        // re-télécharger.
+        let creds = self.spotify_sync.credentials();
+        let config = self.build_config();
+        let existing = self.ledger.entry(&info.id).cloned();
+        let sender = self.sender.clone();
+        let ctx = ctx.clone();
+        self.runtime.spawn(async move {
+            let message = run_open_playlist(info, creds, config, existing, sender.clone()).await;
+            let _ = sender.send(message);
+            ctx.request_repaint();
+        });
+    }
+
+    /// Relocalise le dossier d'une playlist dont le chemin mémorisé est
+    /// introuvable : l'utilisateur désigne le dossier, qui devient le
+    /// `root_path` du registre, puis la playlist est ré-ouverte — le scan local
+    /// repère aussitôt ce qui est déjà présent (aucun re-téléchargement).
+    fn relocalize_sync_playlist(&mut self, ctx: &egui::Context) {
+        let Some(open) = self.sync_open.as_ref() else {
+            return;
+        };
+        let id = open.id.clone();
+        let name = open.name.clone();
+        let total = open.total as u32;
+        let Some(dir) = rfd::FileDialog::new()
+            .set_directory(&self.out_dir)
+            .pick_folder()
+        else {
+            return;
+        };
+        let mut entry = self.ledger.entry(&id).cloned().unwrap_or_default();
+        entry.playlist_id = id.clone();
+        entry.name = name.clone();
+        entry.root_path = dir.to_string_lossy().to_string();
+        self.ledger.upsert(entry);
+        self.ledger.save();
+        let info = UserPlaylistInfo {
+            id,
+            name,
+            owner: None,
+            track_count: total,
+            collaborative: false,
+        };
+        self.sync_open = None;
+        self.open_sync_playlist(ctx, info);
+    }
+
+    /// Synchronise une playlist d'un seul geste : l'ouvre puis télécharge
+    /// aussitôt les titres manquants, avec le moteur habituel (bouton
+    /// « Synchroniser » du tableau et roue du menu de la zone de notification).
+    fn sync_playlist_now(&mut self, ctx: &egui::Context, info: UserPlaylistInfo) {
+        if self.running {
+            return;
+        }
+        // Synchroniser une playlist l'active pour l'arrière-plan : elle rejoint
+        // le menu de la zone de notification et la synchronisation périodique.
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        {
+            self.tray_activated.insert(info.id.clone());
+            self.save_settings();
+        }
+        // L'utilisateur reste sur « Spotify Sync » et retombe sur la vue
+        // détaillée de la playlist en cours de synchronisation.
+        self.source = SourceKind::SpotifySync;
+        self.settings_open = false;
+        self.sync_open = None;
+        self.sync_autostart = true;
+        self.open_sync_playlist(ctx, info);
+    }
+
+    /// La synchronisation d'arrière-plan de cette playlist est-elle activée ?
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn playlist_activated(&self, id: &str) -> bool {
+        self.tray_activated.contains(id)
+    }
+
+    /// Hors macOS/Windows, la zone de notification n'existe pas : aucune playlist
+    /// n'est jamais activée.
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    fn playlist_activated(&self, _id: &str) -> bool {
+        false
+    }
+
+    /// Désactive la synchronisation d'arrière-plan d'une playlist : elle quitte
+    /// le menu de la zone de notification et la synchro automatique (ses
+    /// fichiers déjà téléchargés restent en place).
+    fn deactivate_sync_playlist(&mut self, ctx: &egui::Context, info: UserPlaylistInfo) {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        {
+            self.tray_activated.remove(&info.id);
+            self.auto_sync.retain(|queued| queued.id != info.id);
+            self.save_settings();
+        }
+        self.set_toast(
+            ctx,
+            tr_fmt(
+                "« {} » : synchronisation d'arrière-plan désactivée.",
+                &[&info.name],
+            ),
+        );
+    }
+
+    // ----- Zone de notification ------------------------------------------
+
+    /// Dépile les actions du menu du tray et intercepte la fermeture de la
+    /// fenêtre pour laisser l'application travailler en arrière-plan.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn handle_tray(&mut self, ctx: &egui::Context) {
+        let Some(tray) = &self.tray else {
+            return;
+        };
+
+        let mut commands = Vec::new();
+        while let Some(command) = tray.poll() {
+            commands.push(command);
+        }
+        for command in commands {
+            match command {
+                crate::tray::TrayCommand::Show => {
+                    self.show_window(ctx);
+                    self.source = SourceKind::SpotifySync;
+                    self.settings_open = false;
+                }
+                crate::tray::TrayCommand::Quit => {
+                    self.tray_quit = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                crate::tray::TrayCommand::OpenPlaylist(id) => {
+                    if let Some(info) = self.playlist_info(&id) {
+                        self.show_window(ctx);
+                        self.source = SourceKind::SpotifySync;
+                        self.settings_open = false;
+                        self.open_sync_playlist(ctx, info);
+                    }
+                }
+                crate::tray::TrayCommand::SyncPlaylist(id) => {
+                    if let Some(info) = self.playlist_info(&id) {
+                        self.show_window(ctx);
+                        self.sync_playlist_now(ctx, info);
+                    }
+                }
+                crate::tray::TrayCommand::SyncAll => {
+                    self.show_window(ctx);
+                    self.start_auto_sync(ctx);
+                }
+                crate::tray::TrayCommand::Refresh => {
+                    self.refresh_sync_playlists(ctx);
+                }
+            }
+        }
+
+        // Fermeture de la fenêtre = passage en arrière-plan, sauf si l'arrêt a
+        // été demandé explicitement depuis le menu du tray.
+        if !self.tray_quit && ctx.input(|input| input.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.show_window(ctx);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.set_toast(
+                ctx,
+                tr("TrackWee continue la synchronisation en arrière-plan."),
+            );
+        }
+
+        // Le menu reflète l'état courant : compteurs et synchro en cours.
+        self.refresh_tray_menu();
+
+        // Reprend la file si une synchronisation manuelle a repoussé la suite.
+        if !self.auto_sync.is_empty() && !self.auto_sync_busy && !self.running {
+            self.advance_auto_sync(ctx);
+        }
+    }
+
+    /// Réaffiche et met au premier plan la fenêtre principale.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn show_window(&self, ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
+    /// Retrouve les métadonnées d'une playlist à partir de son identifiant.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn playlist_info(&self, id: &str) -> Option<UserPlaylistInfo> {
+        self.spotify_sync
+            .playlists
+            .iter()
+            .find(|row| row.info.id == id)
+            .map(|row| row.info.clone())
+    }
+
+    /// Reconstruit le menu du tray lorsque les compteurs ou l'état changent.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn refresh_tray_menu(&mut self) {
+        let Some(tray) = &self.tray else {
+            return;
+        };
+        let playlists: Vec<crate::tray::TrayPlaylist> = self
+            .spotify_sync
+            .playlists
+            .iter()
+            .filter(|row| self.tray_activated.contains(&row.info.id))
+            .map(|row| crate::tray::TrayPlaylist {
+                id: row.info.id.clone(),
+                name: row.info.name.clone(),
+                local: row.local_count,
+                total: row.info.track_count as usize,
+            })
+            .collect();
+        let syncing = self.running || self.auto_sync_busy;
+        let signature = {
+            let mut value = String::new();
+            for playlist in &playlists {
+                value.push_str(&format!(
+                    "{}:{}/{}/{};",
+                    playlist.name, playlist.local, playlist.total, playlist.id
+                ));
+            }
+            value.push_str(if syncing { "sync" } else { "idle" });
+            value
+        };
+        if self.tray_signature.as_deref() == Some(signature.as_str()) {
+            return;
+        }
+        tray.update_menu(&playlists, syncing);
+        self.tray_signature = Some(signature);
+    }
+
+    /// Met les playlists **activées** en file de synchronisation (toutes les
+    /// 6 heures, ou à la demande depuis le menu du tray).
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn start_auto_sync(&mut self, ctx: &egui::Context) {
+        if !self.spotify_sync.is_connected() {
+            return;
+        }
+        self.auto_sync = self
+            .spotify_sync
+            .playlists
+            .iter()
+            .filter(|row| self.tray_activated.contains(&row.info.id))
+            .map(|row| row.info.clone())
+            .collect();
+        if self.auto_sync.is_empty() {
+            return;
+        }
+        self.advance_auto_sync(ctx);
+    }
+
+    /// Lance la synchronisation suivante de la file, une playlist à la fois.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn advance_auto_sync(&mut self, ctx: &egui::Context) {
+        if self.auto_sync_busy || self.running {
+            return;
+        }
+        let Some(info) = self.auto_sync.pop_front() else {
+            return;
+        };
+        self.auto_sync_busy = true;
+
+        let creds = self.spotify_sync.credentials();
+        let config = self.build_config();
+        // Entrée de registre : fournit le dossier réel (`root_path`). Un dossier
+        // mémorisé introuvable met la passe en pause (aucun re-téléchargement).
+        let existing = self.ledger.entry(&info.id).cloned();
+        let sender = self.sender.clone();
+        let ctx = ctx.clone();
+        self.runtime.spawn(async move {
+            let message = run_auto_sync(info, creds, config, existing, sender.clone()).await;
+            let _ = sender.send(message);
+            ctx.request_repaint();
+        });
     }
 
     fn exportify_step(&mut self, ui: &mut egui::Ui) {
@@ -1097,12 +2757,19 @@ impl App {
                             SourceKind::Youtube => {
                                 tr("Collez le lien d'une playlist YouTube pour commencer.")
                             }
+                            SourceKind::SpotifySync => tr(
+                                "Connectez votre propre application Spotify : lecture seule de vos playlists. Aucun téléchargement ne passe par l'API Spotify.",
+                            ),
                         };
                         ui.label(RichText::new(hint).size(12.0).color(MUTED));
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        // Sélecteur segmenté : Spotify (par défaut) ou YouTube.
-                        for kind in [SourceKind::Youtube, SourceKind::Spotify] {
+                        // Sélecteur segmenté : Spotify (par défaut), YouTube ou Spotify Sync.
+                        for kind in [
+                            SourceKind::SpotifySync,
+                            SourceKind::Youtube,
+                            SourceKind::Spotify,
+                        ] {
                             let label = source_label(kind);
                             let style = if self.source == kind {
                                 PRIMARY_BUTTON
@@ -1121,12 +2788,18 @@ impl App {
                         }
                     });
                 });
+                // Spotify Sync n'utilise pas d'URL : la rangée de saisie reste
+                // réservée aux sources publiques (Spotify/YouTube).
+                if self.source == SourceKind::SpotifySync {
+                    return;
+                }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let (open_label, open_target) = match self.source {
                             SourceKind::Spotify => ("Exportify", "https://exportify.net/"),
                             SourceKind::Youtube => ("YouTube", "https://www.youtube.com/"),
+                            SourceKind::SpotifySync => ("Spotify", "https://developer.spotify.com/dashboard"),
                         };
                         if styled_button(ui, &tr_fmt("Ouvrir {}", &[&open_label]), GHOST_BUTTON, true)
                             .clicked()
@@ -1136,6 +2809,7 @@ impl App {
                         let hint = match self.source {
                             SourceKind::Spotify => "https://open.spotify.com/playlist/…",
                             SourceKind::Youtube => "https://www.youtube.com/playlist?list=…",
+                            SourceKind::SpotifySync => "",
                         };
                         ui.add_enabled(
                             !running,
@@ -1183,7 +2857,7 @@ impl App {
         // légèrement éclaircie au survol.
         let fill = if self.dropzone_hovered { HIGHLIGHT } else { ELEVATED };
         let (title, hint) = match self.source {
-            SourceKind::Spotify => (
+            SourceKind::Spotify | SourceKind::SpotifySync => (
                 tr("Déposez votre fichier .csv Exportify ici"),
                 tr("Track Name • Artist Name(s) • Album Name • Duration (ms) — colonnes détectées automatiquement"),
             ),
@@ -1264,6 +2938,13 @@ impl App {
         let selected = self.selected_rows().count();
         let running = self.running;
         let has_report = self.report_dir.clone();
+        let sync_mode = self.source == SourceKind::SpotifySync;
+        let sync_open = self.sync_open.is_some();
+        let sync_loading = self.sync_open.as_ref().is_some_and(|open| open.loading);
+        let sync_selected = self.rows.iter().filter(|row| row.selected).count();
+        // Téléchargement possible uniquement depuis une playlist ouverte dont
+        // les titres manquants sont chargés (aucune synchro automatique).
+        let sync_can_download = sync_open && !sync_loading && sync_selected > 0;
         // Lancement possible dès qu'une playlist est chargée ou qu'un lien est saisi.
         let can_start = selected > 0 || !self.url.trim().is_empty();
         ui.horizontal(|ui| {
@@ -1272,7 +2953,11 @@ impl App {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
             ui.painter().circle_filled(rect.center(), 4.5, dot);
             let status = if running {
-                tr("Téléchargement en cours…")
+                if sync_mode {
+                    tr("Synchronisation en cours…")
+                } else {
+                    tr("Téléchargement en cours…")
+                }
             } else {
                 tr("Prêt — Aucun téléchargement en cours")
             };
@@ -1284,6 +2969,18 @@ impl App {
                         .clicked()
                     {
                         self.confirm_stop = true;
+                    }
+                } else if sync_mode {
+                    if sync_open
+                        && styled_button(
+                            ui,
+                            tr("Télécharger"),
+                            PRIMARY_BUTTON,
+                            sync_can_download,
+                        )
+                        .clicked()
+                    {
+                        self.start(ctx);
                     }
                 } else if styled_button(ui, tr("Lancer le téléchargement"), PRIMARY_BUTTON, can_start)
                     .clicked()
@@ -1353,39 +3050,49 @@ impl App {
             .resizable(false)
             .open(&mut open)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .default_width(360.0)
-            .min_width(360.0)
+            .default_width(520.0)
+            .min_width(520.0)
             .show(ctx, |ui| {
-                ui.label(RichText::new(tr("Langue")).size(11.0).color(MUTED));
-                egui::ComboBox::from_id_salt("language")
-                    .width(ui.available_width())
-                    .selected_text(current_lang().label())
-                    .show_ui(ui, |ui| {
-                        for lang in Lang::ALL {
-                            if ui
-                                .selectable_label(current_lang() == lang, lang.label())
-                                .clicked()
-                            {
-                                set_lang(lang);
-                                changed = true;
-                            }
-                        }
-                    });
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, true])
+                    .max_height(660.0)
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(tr("Langue")).size(11.0).color(MUTED));
+                        egui::ComboBox::from_id_salt("language")
+                            .width(ui.available_width())
+                            .selected_text(current_lang().label())
+                            .show_ui(ui, |ui| {
+                                for lang in Lang::ALL {
+                                    if ui
+                                        .selectable_label(current_lang() == lang, lang.label())
+                                        .clicked()
+                                    {
+                                        set_lang(lang);
+                                        changed = true;
+                                    }
+                                }
+                            });
 
-                ui.add_space(14.0);
-                ui.label(RichText::new(tr("À propos")).size(11.0).color(MUTED));
-                ui.add_space(2.0);
-                ui.label(
-                    RichText::new(tr(
-                        "Développé par Baptiste Garay (Montpellier — enseignant en informatique, développeur, maintenance informatique).",
-                    ))
-                    .size(12.0)
-                    .color(MUTED),
-                );
-                ui.add_space(12.0);
-                if styled_button(ui, tr("Voir sur GitHub"), PRIMARY_BUTTON, true).clicked() {
-                    open_url(GITHUB_URL);
-                }
+                        ui.add_space(14.0);
+                        ui.label(RichText::new(tr("À propos")).size(11.0).color(MUTED));
+                        ui.add_space(2.0);
+                        ui.label(
+                            RichText::new(tr(
+                                "Développé par Baptiste Garay (Montpellier — enseignant en informatique, développeur, maintenance informatique).",
+                            ))
+                            .size(12.0)
+                            .color(MUTED),
+                        );
+                        ui.add_space(12.0);
+                        if styled_button(ui, tr("Voir sur GitHub"), PRIMARY_BUTTON, true).clicked() {
+                            open_url(GITHUB_URL);
+                        }
+
+                        // Connexion Spotify (BYO API, lecture seule) : réglée ici,
+                        // au même endroit que la langue et le lien du projet.
+                        ui.add_space(18.0);
+                        self.spotify_sync_config(ui, ctx);
+                    });
             });
         if changed {
             self.save_settings();
@@ -1395,21 +3102,92 @@ impl App {
         }
     }
 
+    /// Popup d'avertissement lorsque l'application Spotify approche de sa limite
+    /// de validité (180 jours en mode développement).
+    fn api_expiry_notice(&mut self, ctx: &egui::Context) {
+        if self.api_warning_dismissed || !self.spotify_sync.is_connected() {
+            return;
+        }
+        let Some(created_at) = self.spotify_sync.api_created_at else {
+            return;
+        };
+        let days = days_until_api_expiry(created_at);
+        if days > SPOTIFY_APP_WARN_DAYS {
+            return;
+        }
+
+        let mut open = true;
+        egui::Window::new(tr("Application Spotify bientôt expirée"))
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open)
+            .anchor(egui::Align2::CENTER_TOP, egui::Vec2::new(0.0, 90.0))
+            .default_width(380.0)
+            .show(ctx, |ui| {
+                let (text, color) = if days <= 0 {
+                    (
+                        tr(
+                            "Votre application Spotify a atteint 180 jours : recréez-la, puis reconnectez-vous.",
+                        )
+                        .to_string(),
+                        RED,
+                    )
+                } else {
+                    (
+                        tr_fmt(
+                            "Il ne reste que {} jour(s) avant de devoir recréer votre application Spotify (limite de 180 jours).",
+                            &[&days],
+                        ),
+                        AMBER,
+                    )
+                };
+                ui.label(RichText::new(text).size(12.0).color(color));
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if styled_button(ui, tr("Ouvrir les Paramètres"), GHOST_BUTTON, true).clicked() {
+                        self.settings_open = true;
+                        self.api_warning_dismissed = true;
+                    }
+                    if styled_button(ui, tr("J'ai compris"), PRIMARY_BUTTON, true).clicked() {
+                        self.api_warning_dismissed = true;
+                    }
+                });
+            });
+        if !open {
+            self.api_warning_dismissed = true;
+        }
+    }
+
     fn progress(&mut self, ui: &mut egui::Ui) {
-        let total = self.total.max(self.rows.len());
-        let done = self.done;
+        let markers_running = self.markers_running;
+        // Pendant le marquage, la barre (à 100 % une fois le téléchargement
+        // terminé) sert à montrer l'avancement du placement des hot cues.
+        let (status, done, total) = if markers_running {
+            (
+                tr("Progression Marqueurs"),
+                self.markers_done,
+                self.markers_total,
+            )
+        } else {
+            let status = if self.running {
+                tr("Téléchargement en cours…")
+            } else if self.summary.is_some() {
+                tr("Export terminé")
+            } else {
+                tr("Prêt")
+            };
+            (status, self.done, self.total.max(self.rows.len()))
+        };
         let fraction = if total == 0 {
             0.0
         } else {
             (done as f32 / total as f32).clamp(0.0, 1.0)
         };
         let percent = (fraction * 100.0).round() as u32;
-        let status = if self.running {
-            tr("Téléchargement en cours…")
-        } else if self.summary.is_some() {
-            tr("Export terminé")
+        let counter = if markers_running {
+            tr_fmt("{} / {} marqués ({}%)", &[&done, &total, &percent])
         } else {
-            tr("Prêt")
+            tr_fmt("{} / {} terminés ({}%)", &[&done, &total, &percent])
         };
 
         section_frame()
@@ -1418,14 +3196,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(status).size(12.0).color(WHITE));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(
-                            RichText::new(tr_fmt(
-                                "{} / {} terminés ({}%)",
-                                &[&done, &total, &percent],
-                            ))
-                            .size(11.0)
-                            .color(MUTED),
-                        );
+                        ui.label(RichText::new(counter).size(11.0).color(MUTED));
                     });
                 });
                 ui.add_space(6.0);
@@ -1434,7 +3205,7 @@ impl App {
                         .fill(VIOLET)
                         .rounding(Rounding::same(4.0))
                         .desired_height(6.0)
-                        .animate(self.running),
+                        .animate(markers_running || self.running),
                 );
             });
     }
@@ -1538,7 +3309,7 @@ impl App {
                                             .size(12.0)
                                             .color(MUTED),
                                     );
-                                    status_cell(ui, row.stage);
+                                    status_cell(ui, row);
                                     row_actions(ui, row, index, running, &mut actions);
                                     elastic_column(ui);
                                     ui.end_row();
@@ -1597,6 +3368,66 @@ impl App {
         });
     }
 
+    /// Marque chaque fichier présent localement : analyse du premier beat puis
+    /// écriture d'un hot cue Serato (avec sauvegarde `.bak` préalable).
+    ///
+    /// Les modèles de détection de beats sont chargés une seule fois pour toute
+    /// la playlist, puis tous les fichiers sont traités dans une même tâche
+    /// bloquante (hors du fil de rendu).
+    fn spawn_markers(&mut self, ctx: &egui::Context) {
+        if self.markers_running || self.running {
+            return;
+        }
+        let paths: Vec<PathBuf> = self
+            .rows
+            .iter()
+            .filter_map(|row| row.output_path.as_deref())
+            .filter(|path| Path::new(path).is_file())
+            .map(PathBuf::from)
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        self.markers_running = true;
+        self.markers_done = 0;
+        self.markers_total = paths.len();
+        let sender = self.sender.clone();
+        let ctx = ctx.clone();
+
+        self.runtime.spawn(async move {
+            let progress_sender = sender.clone();
+            let progress_ctx = ctx.clone();
+            let message = tokio::task::spawn_blocking(move || {
+                // Retour d'avancement depuis le fil bloquant : chaque fichier
+                // traité met à jour la barre de progression de l'interface.
+                let on_progress = move |done: usize, total: usize| {
+                    let _ = progress_sender.send(WorkerMessage::MarkersProgress { done, total });
+                    progress_ctx.request_repaint();
+                };
+                match trackwee::serato::write_first_hot_cues(&paths, on_progress) {
+                    Ok(outcome) => WorkerMessage::MarkersDone {
+                        written: outcome.written,
+                        failed: outcome.failed,
+                        error: None,
+                    },
+                    Err(error) => WorkerMessage::MarkersDone {
+                        written: 0,
+                        failed: 0,
+                        error: Some(describe_error(&error)),
+                    },
+                }
+            })
+            .await
+            .unwrap_or(WorkerMessage::MarkersDone {
+                written: 0,
+                failed: 0,
+                error: Some(tr("Marqueur : traitement interrompu.").to_string()),
+            });
+            let _ = sender.send(message);
+            ctx.request_repaint();
+        });
+    }
+
     /// Télécharge puis décode la miniature d'une vidéo en tâche de fond.
     ///
     /// Le décodage (JPEG → RGBA) ne peut pas s'exécuter sur le fil d'interface :
@@ -1604,7 +3435,25 @@ impl App {
     fn spawn_thumbnail(&mut self, ctx: &egui::Context, id: String, url: String) {
         let sender = self.sender.clone();
         let ctx = ctx.clone();
+        // Dossier de la playlist ouverte : sert de cache disque pour la vignette.
+        let dir = self.current_output_dir.clone();
         self.runtime.spawn(async move {
+            let cache_path = dir
+                .as_ref()
+                .map(|dir| Path::new(dir).join(THUMBNAIL_DIR).join(format!("{id}.jpg")));
+
+            // 1) Cache disque d'abord : réparer une miniature ne fait aucun réseau.
+            if let Some(path) = &cache_path {
+                if let Ok(bytes) = tokio::fs::read(path).await {
+                    if let Some((size, pixels)) = decode_thumbnail(&bytes) {
+                        let _ = sender.send(WorkerMessage::Thumbnail { id, size, pixels });
+                        ctx.request_repaint();
+                    }
+                    return;
+                }
+            }
+
+            // 2) Téléchargement réseau (première mise en cache).
             let client = match reqwest::Client::builder()
                 .user_agent("trackwee/0.1")
                 .timeout(Duration::from_secs(15))
@@ -1620,18 +3469,59 @@ impl App {
                 },
                 _ => return,
             };
-            let Ok(decoded) = image::load_from_memory(&bytes) else {
+
+            // 3) Écriture du cache disque (au mieux), puis envoi de la texture.
+            if let Some(path) = &cache_path {
+                if let Some(parent) = path.parent() {
+                    let _ = tokio::fs::create_dir_all(parent).await;
+                }
+                let _ = tokio::fs::write(path, &bytes).await;
+            }
+            let Some((size, pixels)) = decode_thumbnail(&bytes) else {
                 return;
             };
-            let rgba = decoded.to_rgba8();
-            let (width, height) = rgba.dimensions();
-            let _ = sender.send(WorkerMessage::Thumbnail {
-                id,
-                size: [width as usize, height as usize],
-                pixels: rgba.into_raw(),
-            });
+            let _ = sender.send(WorkerMessage::Thumbnail { id, size, pixels });
             ctx.request_repaint();
         });
+    }
+
+    /// (Re)charge les miniatures manquantes de la playlist ouverte.
+    ///
+    /// S'appuie sur le cache disque du dossier (`.thumbnails`) : une vignette
+    /// absente est re-téléchargée puis écrite. Les fichiers audio ne sont
+    /// **jamais** touchés — seule la vignette est concernée.
+    fn spawn_thumbnail_repair(&mut self, ctx: &egui::Context) {
+        let requests: Vec<(String, String)> = self
+            .rows
+            .iter()
+            .filter_map(|row| {
+                let source = row.source_url.as_deref()?;
+                let id = youtube_video_id(source)?;
+                if self.thumbnails.contains_key(&id) {
+                    return None;
+                }
+                let url = thumbnail_url(&id);
+                Some((id, url))
+            })
+            .collect();
+
+        if requests.is_empty() {
+            self.set_toast(ctx, tr("Toutes les miniatures sont déjà disponibles."));
+            return;
+        }
+        let mut count = 0usize;
+        for (id, url) in requests {
+            // Force une nouvelle tentative : on oublie la demande précédente.
+            self.thumbnail_requests.remove(&id);
+            if self.thumbnail_requests.insert(id.clone()) {
+                self.spawn_thumbnail(ctx, id, url);
+                count += 1;
+            }
+        }
+        self.set_toast(
+            ctx,
+            tr_fmt("{} miniature(s) en cours de réparation.", &[&count]),
+        );
     }
 
     fn show_toast(&mut self, ctx: &egui::Context) {
@@ -1688,6 +3578,11 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_dropped_files(ctx);
         self.drain(ctx);
+
+        // Zone de notification : actions du menu et passage en arrière-plan
+        // lorsque la fenêtre est fermée.
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        self.handle_tray(ctx);
 
         // macOS : la barre de titre native réinitialise sa géométrie à chaque
         // remise en page (redimensionnement…). On rapplique donc le léger écart
@@ -1757,6 +3652,7 @@ impl eframe::App for App {
         self.show_toast(ctx);
         self.confirm_stop_modal(ctx);
         self.settings_page(ctx);
+        self.api_expiry_notice(ctx);
 
         if self.running {
             ctx.request_repaint_after(Duration::from_millis(120));
@@ -1870,6 +3766,597 @@ async fn run_single_job(
             diagnostic: report.diagnostic,
         },
         Err(error) => failure(describe_error(&error)),
+    }
+}
+
+/// Horodatage Unix courant (secondes).
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+/// Jours restants avant que l'application Spotify ne doive être recréée.
+///
+/// Peut être négatif une fois la limite dépassée. Renvoie la validité pleine si
+/// l'horodatage de création est inconnu (cas d'un ancien réglage sans compteur).
+fn days_until_api_expiry(created_at: u64) -> i64 {
+    let elapsed_days = (unix_now().saturating_sub(created_at) / 86_400) as i64;
+    SPOTIFY_APP_LIFETIME_DAYS - elapsed_days
+}
+
+/// Compte les fichiers audio d'un dossier de playlist (diff local approximatif).
+///
+/// Renvoie le nombre de fichiers et le fait que le dossier existe déjà.
+fn local_audio_count(dir: &Path, extension: &str) -> (usize, bool) {
+    if !dir.is_dir() {
+        return (0, false);
+    }
+    let count = std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|entry| {
+                    entry
+                        .path()
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .map_or(false, |ext| ext.eq_ignore_ascii_case(extension))
+                })
+                .count()
+        })
+        .unwrap_or(0);
+    (count, true)
+}
+
+/// Liste récursive des fichiers audio d'un dossier : `(chemin absolu, taille)`.
+///
+/// La récursion couvre les rangements en sous-dossiers (`Artiste/`, `Album/`…).
+fn scan_audio_files(dir: &Path, extension: &str) -> Vec<(PathBuf, u64)> {
+    let mut out = Vec::new();
+    collect_audio_files(dir, extension, &mut out);
+    out
+}
+
+fn collect_audio_files(dir: &Path, extension: &str, out: &mut Vec<(PathBuf, u64)>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_audio_files(&path, extension, out);
+        } else if path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map_or(false, |ext| ext.eq_ignore_ascii_case(extension))
+        {
+            let size = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
+            out.push((path, size));
+        }
+    }
+}
+
+/// Signature d'un dossier : noms **relatifs** + tailles des fichiers audio.
+fn directory_signature(dir: &Path, files: &[(PathBuf, u64)]) -> String {
+    content_signature(files.iter().map(|(path, size)| {
+        let name = path
+            .strip_prefix(dir)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .to_string();
+        (name, *size)
+    }))
+}
+
+/// Clé de comparaison robuste : minuscules, sans ponctuation ni espaces.
+fn normalize_key(value: &str) -> String {
+    value
+        .chars()
+        .flat_map(char::to_lowercase)
+        .filter(|c| c.is_alphanumeric())
+        .collect()
+}
+
+/// Clé d'appariement d'une piste : « premier artiste + titre » normalisés.
+fn track_key(title: &str, artists: &[String]) -> String {
+    let artist = artists.first().map(String::as_str).unwrap_or("");
+    normalize_key(&format!("{artist} {title}"))
+}
+
+/// Construit l'entrée d'inventaire d'un fichier local, vignette comprise.
+fn ledger_track(
+    dir: &Path,
+    path: &Path,
+    size: u64,
+    title: &str,
+    artists: &[String],
+    source_url: Option<String>,
+) -> LedgerTrack {
+    let file_name = path
+        .strip_prefix(dir)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .to_string();
+    let (thumb_path, thumb_status) = thumbnail_cache_state(dir, source_url.as_deref());
+    LedgerTrack {
+        title: title.to_string(),
+        artists: artists.to_vec(),
+        file_name,
+        size,
+        source_url,
+        thumb_path,
+        thumb_status,
+    }
+}
+
+/// Chemin relatif et état de la vignette d'une piste dans le cache disque.
+fn thumbnail_cache_state(dir: &Path, source_url: Option<&str>) -> (Option<String>, ThumbStatus) {
+    let Some(id) = source_url.and_then(trackwee::youtube::video_id_from_url) else {
+        return (None, ThumbStatus::NotApplicable);
+    };
+    let relative = format!("{THUMBNAIL_DIR}/{id}.jpg");
+    let status = if dir.join(&relative).is_file() {
+        ThumbStatus::Ok
+    } else {
+        ThumbStatus::Missing
+    };
+    (Some(relative), status)
+}
+
+/// Renvoie un jeton d'accès valide (rafraîchi au besoin) ainsi que le nouveau
+/// jeu de jetons lorsque le rafraîchissement a bien eu lieu.
+async fn valid_access_token(
+    creds: &SyncCreds,
+) -> Result<(String, Option<spotify_oauth::TokenSet>)> {
+    let now = unix_now();
+    if let Some(token) = &creds.access_token {
+        if creds.expires_at > now {
+            return Ok((token.clone(), None));
+        }
+    }
+    let refresh = creds
+        .refresh_token
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| Error::OAuth("aucun jeton de rafraîchissement disponible".to_string()))?;
+    let http = spotify_oauth::http_client()?;
+    let set = spotify_oauth::refresh_access_token(
+        &http,
+        &creds.client_id,
+        creds.client_secret.as_deref(),
+        refresh,
+    )
+    .await?;
+    Ok((set.access_token.clone(), Some(set)))
+}
+
+/// Récupère les playlists du compte connecté (métadonnées seules) et calcule le
+/// diff local (dossier existant, nombre de fichiers présents).
+async fn run_sync_playlists(
+    creds: SyncCreds,
+    root: PathBuf,
+    ascii: bool,
+    extension: String,
+    sender: mpsc::UnboundedSender<WorkerMessage>,
+) -> WorkerMessage {
+    let (token, refreshed) = match valid_access_token(&creds).await {
+        Ok(value) => value,
+        Err(error) => return WorkerMessage::AuthFailed(describe_error(&error)),
+    };
+    if let Some(set) = refreshed {
+        let _ = sender.send(WorkerMessage::TokenReady {
+            access_token: set.access_token,
+            refresh_token: set.refresh_token,
+            expires_at: set.expires_at,
+        });
+    }
+
+    let client = match SpotifyClient::with_access_token(token) {
+        Ok(client) => client,
+        Err(error) => return WorkerMessage::AuthFailed(describe_error(&error)),
+    };
+    match client.list_user_playlists().await {
+        Ok(playlists) => {
+            let data = playlists
+                .into_iter()
+                .map(|info| {
+                    let dir = root.join(fs_organizer::playlist_directory_name(&info.name, ascii));
+                    let (local_count, folder_exists) = local_audio_count(&dir, &extension);
+                    SyncPlaylistData {
+                        info,
+                        local_count,
+                        folder_exists,
+                    }
+                })
+                .collect();
+            WorkerMessage::SyncPlaylistsLoaded(data)
+        }
+        Err(error) => WorkerMessage::AuthFailed(describe_error(&error)),
+    }
+}
+
+/// Ouvre une playlist : récupère ses pistes via l'API et renvoie **toutes** les
+/// pistes avec leur état local. Les fichiers déjà présents dans le dossier
+/// restent affichés (statut lu dans le dernier rapport d'exécution) pour pouvoir
+/// être écoutés ou remplacés ; les seuls manquants sont marqués à télécharger.
+///
+/// Le dossier réel est retrouvé grâce au registre (`root_path`, signature) :
+/// un dossier renommé ou déplacé est réassocié sans re-télécharger. Les fichiers
+/// locaux absents de la playlist sont injectés en « Local / Hors sync » et un mp3
+/// renommé est apparié par ses tags internes plutôt que dupliqué.
+async fn run_open_playlist(
+    info: UserPlaylistInfo,
+    creds: SyncCreds,
+    config: PipelineConfig,
+    existing: Option<PlaylistLedger>,
+    sender: mpsc::UnboundedSender<WorkerMessage>,
+) -> WorkerMessage {
+    let (token, refreshed) = match valid_access_token(&creds).await {
+        Ok(value) => value,
+        Err(error) => return WorkerMessage::AuthFailed(describe_error(&error)),
+    };
+    if let Some(set) = refreshed {
+        let _ = sender.send(WorkerMessage::TokenReady {
+            access_token: set.access_token,
+            refresh_token: set.refresh_token,
+            expires_at: set.expires_at,
+        });
+    }
+
+    let client = match SpotifyClient::with_access_token(token) {
+        Ok(client) => client,
+        Err(error) => return WorkerMessage::AuthFailed(describe_error(&error)),
+    };
+    let playlist = match client.fetch_via_api(&info.id).await {
+        Ok(playlist) => playlist,
+        Err(error) => return WorkerMessage::AuthFailed(describe_error(&error)),
+    };
+
+    let extension = config.format.extension().unwrap_or("mp3").to_string();
+    let derived_dir = config
+        .out_dir
+        .join(fs_organizer::playlist_directory_name(
+            &playlist.name,
+            config.ascii_filenames,
+        ));
+
+    // --- Dossier réel : root_path mémorisé, sinon dossier dérivé du nom ---
+    let expected_root = existing
+        .as_ref()
+        .map(|entry| PathBuf::from(&entry.root_path))
+        .filter(|path| !path.as_os_str().is_empty());
+    let expected_signature = existing
+        .as_ref()
+        .map(|entry| entry.signature.clone())
+        .filter(|signature| !signature.is_empty());
+
+    let (output_dir, folder_state) = match expected_root {
+        Some(root) if root.is_dir() => (root, FolderState::Ok),
+        Some(_) if derived_dir.is_dir() => {
+            // Dossier mémorisé absent mais un dossier au nom courant existe :
+            // la signature confirme (ou infirme) qu'il s'agit du même contenu.
+            let files = scan_audio_files(&derived_dir, &extension);
+            let signature = directory_signature(&derived_dir, &files);
+            let confirmed = expected_signature
+                .as_deref()
+                .is_none_or(|expected| expected == signature);
+            let state = if confirmed {
+                FolderState::Relocated
+            } else {
+                FolderState::Missing
+            };
+            (derived_dir, state)
+        }
+        Some(_) => (derived_dir, FolderState::Missing),
+        None => {
+            let state = if derived_dir.is_dir() {
+                FolderState::Ok
+            } else {
+                FolderState::New
+            };
+            (derived_dir, state)
+        }
+    };
+
+    // Statuts du dernier rapport, appariés par titre : distingue un fichier sûr
+    // (succès) d'une version incertaine (clip, correspondance douteuse), que
+    // l'utilisateur voudra remplacer.
+    let mut statuses: HashMap<String, (TrackStatus, Option<String>)> = HashMap::new();
+    if let Some(report) = Report::load_latest(&output_dir) {
+        for entry in report.tracks {
+            let uncertain = entry.is_clip || entry.status == TrackStatus::Uncertain;
+            let status = if uncertain {
+                TrackStatus::Uncertain
+            } else {
+                entry.status
+            };
+            statuses.insert(entry.title.trim().to_lowercase(), (status, entry.source_url));
+        }
+    }
+
+    // --- Inventaire local : appariement par tags puis par nom de fichier ---
+    let local_files = scan_audio_files(&output_dir, &extension);
+    let mut by_tag: HashMap<String, usize> = HashMap::new();
+    let mut by_name: HashMap<String, usize> = HashMap::new();
+    for (index, (path, _)) in local_files.iter().enumerate() {
+        if let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) {
+            by_name.entry(normalize_key(stem)).or_insert(index);
+        }
+        if let Ok(tags) = trackwee::tagger::read_tags(path) {
+            let key = track_key(tags.title.as_deref().unwrap_or(""), &tags.artists);
+            if !key.is_empty() {
+                by_tag.entry(key).or_insert(index);
+            }
+        }
+    }
+
+    let mut consumed = vec![false; local_files.len()];
+    let mut inventory: Vec<LedgerTrack> = Vec::new();
+    let mut tracks: Vec<OpenedTrack> = Vec::with_capacity(playlist.tracks.len());
+
+    for track in &playlist.tracks {
+        let expected = fs_organizer::track_output_path(&output_dir, track, &config, &extension);
+        let mut matched_by_tag = false;
+        let mut matched_index: Option<usize> = None;
+
+        if expected.is_file() {
+            matched_index = local_files.iter().position(|(path, _)| path == &expected);
+        }
+        if matched_index.is_none() {
+            // Empreinte par tags internes : un mp3 renommé retrouve sa piste.
+            let key = track_key(&track.title, &track.artists);
+            if let Some(&index) = by_tag.get(&key) {
+                if !consumed[index] {
+                    matched_index = Some(index);
+                    matched_by_tag = true;
+                }
+            }
+        }
+        if matched_index.is_none() {
+            // Repli par nom de fichier normalisé (nom attendu vs nom local).
+            let expected_name = fs_organizer::track_file_name(
+                track,
+                config.naming,
+                &extension,
+                config.ascii_filenames,
+            );
+            let stem = expected_name
+                .strip_suffix(&format!(".{extension}"))
+                .unwrap_or(&expected_name);
+            let key = normalize_key(stem);
+            if let Some(&index) = by_name.get(&key) {
+                if !consumed[index] {
+                    matched_index = Some(index);
+                    matched_by_tag = true;
+                }
+            }
+        }
+
+        let (status, report_url) = statuses
+            .get(&track.title.trim().to_lowercase())
+            .map(|(status, url)| (Some(*status), url.clone()))
+            .unwrap_or((None, None));
+
+        let local_path = matched_index.map(|index| {
+            consumed[index] = true;
+            let (path, size) = &local_files[index];
+            inventory.push(ledger_track(
+                &output_dir,
+                path,
+                *size,
+                &track.title,
+                &track.artists,
+                report_url.clone(),
+            ));
+            path.clone()
+        });
+
+        let present = local_path.is_some();
+        tracks.push(OpenedTrack {
+            track: track.clone(),
+            output_path: local_path
+                .as_ref()
+                .map(|path| path.to_string_lossy().to_string()),
+            status: if present { status } else { None },
+            source_url: if present { report_url } else { None },
+            // L'état « déjà marqué » est lu dans le mp3 lui-même (tag Serato),
+            // sans dépendre du rapport d'exécution.
+            has_marker: local_path
+                .as_deref()
+                .is_some_and(|path| trackwee::serato::hot_cue_position(path).is_some()),
+            local_untracked: false,
+            matched_by_tag: present && matched_by_tag,
+        });
+    }
+
+    // --- Ajouts manuels : fichiers locaux absents de la playlist Spotify ---
+    let mut extra_position = playlist.tracks.len() as u32;
+    for (index, (path, size)) in local_files.iter().enumerate() {
+        if consumed[index] {
+            continue;
+        }
+        let tags = trackwee::tagger::read_tags(path).unwrap_or_default();
+        let title = tags
+            .title
+            .clone()
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| path.file_stem().and_then(|stem| stem.to_str()).map(str::to_string))
+            .unwrap_or_else(|| "—".to_string());
+        extra_position += 1;
+        let track = Track {
+            position: extra_position,
+            title: title.clone(),
+            artists: tags.artists.clone(),
+            album: tags.album.clone(),
+            duration_ms: tags.duration_ms,
+            ..Default::default()
+        };
+        inventory.push(ledger_track(
+            &output_dir,
+            path,
+            *size,
+            &title,
+            &tags.artists,
+            None,
+        ));
+        tracks.push(OpenedTrack {
+            track,
+            output_path: Some(path.to_string_lossy().to_string()),
+            status: Some(TrackStatus::Success),
+            source_url: None,
+            has_marker: trackwee::serato::hot_cue_position(path).is_some(),
+            local_untracked: true,
+            matched_by_tag: false,
+        });
+    }
+
+    let ledger = PlaylistLedger {
+        playlist_id: info.id.clone(),
+        name: playlist.name.clone(),
+        root_path: output_dir.to_string_lossy().to_string(),
+        last_synced_at: unix_now(),
+        signature: directory_signature(&output_dir, &local_files),
+        tracks: inventory,
+    };
+
+    WorkerMessage::SyncPlaylistOpened {
+        name: playlist.name,
+        total: playlist.tracks.len(),
+        tracks,
+        folder_state,
+        ledger,
+    }
+}
+
+/// Synchronise une playlist en arrière-plan (sans toucher à l'affichage) :
+/// calcule le diff local puis télécharge les titres manquants avec le même
+/// moteur que l'application, et renvoie le nouveau compteur local.
+///
+/// Le dossier réel provient du registre (`root_path`) : un dossier renommé ou
+/// déplacé est reconnu, mais s'il est introuvable la passe est **mise en pause**
+/// (aucun re-téléchargement) au lieu de recréer un dossier et de tout reprendre.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+async fn run_auto_sync(
+    info: UserPlaylistInfo,
+    creds: SyncCreds,
+    config: PipelineConfig,
+    existing: Option<PlaylistLedger>,
+    sender: mpsc::UnboundedSender<WorkerMessage>,
+) -> WorkerMessage {
+    let done = |local_count: Option<usize>, downloaded: usize, error: Option<String>| {
+        WorkerMessage::AutoSyncDone {
+            id: info.id.clone(),
+            name: info.name.clone(),
+            local_count,
+            downloaded,
+            error,
+        }
+    };
+
+    let (token, refreshed) = match valid_access_token(&creds).await {
+        Ok(value) => value,
+        Err(error) => return done(None, 0, Some(describe_error(&error))),
+    };
+    if let Some(set) = refreshed {
+        let _ = sender.send(WorkerMessage::TokenReady {
+            access_token: set.access_token,
+            refresh_token: set.refresh_token,
+            expires_at: set.expires_at,
+        });
+    }
+
+    let client = match SpotifyClient::with_access_token(token) {
+        Ok(client) => client,
+        Err(error) => return done(None, 0, Some(describe_error(&error))),
+    };
+    let playlist = match client.fetch_via_api(&info.id).await {
+        Ok(playlist) => playlist,
+        Err(error) => return done(None, 0, Some(describe_error(&error))),
+    };
+    let total = playlist.tracks.len();
+
+    // Dossier réel : root_path mémorisé, sinon dossier dérivé du nom courant.
+    // Un dossier mémorisé introuvable met la synchro en pause par sécurité.
+    let derived_root = config.out_dir.join(fs_organizer::playlist_directory_name(
+        &playlist.name,
+        config.ascii_filenames,
+    ));
+    let expected_root = existing
+        .as_ref()
+        .map(|entry| PathBuf::from(&entry.root_path))
+        .filter(|path| !path.as_os_str().is_empty());
+    let playlist_root = match expected_root {
+        Some(root) if root.is_dir() => root,
+        Some(_) => {
+            return done(
+                None,
+                0,
+                Some(tr("Dossier introuvable : synchronisation automatique mise en pause.").to_string()),
+            );
+        }
+        None => derived_root,
+    };
+
+    // Diff local : titres dont le fichier final est absent du dossier réel.
+    let extension = config.format.extension().unwrap_or("mp3").to_string();
+    let missing: Vec<Track> = playlist
+        .tracks
+        .iter()
+        .filter(|track| {
+            !fs_organizer::track_output_path(&playlist_root, track, &config, &extension).exists()
+        })
+        .cloned()
+        .collect();
+    if missing.is_empty() {
+        return done(Some(total), 0, None);
+    }
+
+    // Téléchargement via le moteur habituel, sans événements d'interface.
+    let provider_config = ProviderConfig::from_env();
+    let registry = match registry_from_config(&provider_config, config.format).await {
+        Ok(registry) => Arc::new(registry),
+        Err(error) => {
+            return done(Some(total - missing.len()), 0, Some(describe_error(&error)));
+        }
+    };
+    if registry.is_empty() {
+        return done(
+            Some(total - missing.len()),
+            0,
+            Some(tr(NO_PROVIDER_HELP).to_string()),
+        );
+    }
+
+    // Renumérotation séquentielle des titres téléchargés (numéro de piste).
+    let playlist_for_run = Playlist {
+        name: playlist.name.clone(),
+        declared_track_count: Some(total as u32),
+        tracks: missing
+            .into_iter()
+            .enumerate()
+            .map(|(offset, mut track)| {
+                track.position = offset as u32 + 1;
+                track
+            })
+            .collect(),
+        ..Default::default()
+    };
+
+    let pipeline = match Pipeline::new(config, registry, None, CancellationToken::new()) {
+        Ok(pipeline) => pipeline,
+        Err(error) => {
+            return done(None, 0, Some(describe_error(&error)));
+        }
+    };
+    match pipeline.run(&playlist_for_run).await {
+        Ok(report) => done(
+            Some(total - report.summary.failed),
+            report.summary.success,
+            None,
+        ),
+        Err(error) => done(None, 0, Some(describe_error(&error))),
     }
 }
 
@@ -2673,12 +5160,23 @@ fn elastic_column(ui: &mut egui::Ui) {
 }
 
 /// Cellule de statut : animation pendant le travail, pastille sinon.
-fn status_cell(ui: &mut egui::Ui, stage: TrackStage) {
+///
+/// Un fichier « Local / Hors sync » (ajout manuel) porte un tag dédié et n'entre
+/// jamais dans le miroir de synchronisation. Un fichier apparié par ses tags
+/// internes (mp3 renommé) est signalé par un repère « Renommé ».
+fn status_cell(ui: &mut egui::Ui, row: &TrackRow) {
     ui.horizontal(|ui| {
-        if stage.is_active() {
-            ui.add(egui::Spinner::new().size(12.0).color(stage.color()));
+        if row.local_untracked {
+            badge(ui, tr("Local / Hors sync"), AMBER);
+            return;
         }
-        badge(ui, stage.label(), stage.color());
+        if row.stage.is_active() {
+            ui.add(egui::Spinner::new().size(12.0).color(row.stage.color()));
+        }
+        badge(ui, row.stage.label(), row.stage.color());
+        if row.matched_by_tag {
+            badge(ui, tr("Renommé"), SKY);
+        }
     });
 }
 
@@ -2746,6 +5244,14 @@ fn thumbnail_url(video_id: &str) -> String {
     format!("https://i.ytimg.com/vi/{video_id}/mqdefault.jpg")
 }
 
+/// Décode les octets d'une miniature (JPEG) en pixels RGBA prêts pour une texture.
+fn decode_thumbnail(bytes: &[u8]) -> Option<([usize; 2], Vec<u8>)> {
+    let decoded = image::load_from_memory(bytes).ok()?;
+    let rgba = decoded.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    Some(([width as usize, height as usize], rgba.into_raw()))
+}
+
 /// Cellule d'actions d'une piste : écouter, valider, re-télécharger.
 ///
 /// Les actions sont poussées dans `actions` (appliquées après le rendu) car
@@ -2769,7 +5275,11 @@ fn row_actions(
                     actions.push(RowAction::Open(path.clone()));
                 }
             }
-            if styled_button(ui, tr("↻ Remplacer"), GHOST_BUTTON, !running).clicked() {
+            // Un ajout manuel (« Local / Hors sync ») n'appartient pas à la
+            // synchronisation : aucun remplacement n'est proposé.
+            if !row.local_untracked
+                && styled_button(ui, tr("↻ Remplacer"), GHOST_BUTTON, !running).clicked()
+            {
                 actions.push(RowAction::Redownload(index));
             }
         } else if row.stage == TrackStage::Failed {

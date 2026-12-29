@@ -135,10 +135,28 @@ struct SpotifyTrack {
 
 #[derive(Debug, Deserialize)]
 struct PlaylistEntry {
+    /// Objet piste depuis l'API de février 2026 (champ renommé `track` → `item`).
     #[serde(default)]
-    track: Option<SpotifyTrack>,
+    item: Option<SpotifyTrack>,
+    /// Ancien nom du champ, conservé comme **booléen** par la nouvelle API : on
+    /// désérialise donc sans hypothèse de type et on ne retient que les objets.
+    #[serde(default)]
+    track: Option<serde_json::Value>,
     #[serde(default)]
     is_local: bool,
+}
+
+impl PlaylistEntry {
+    /// Objet piste, quelle que soit la version de l'API (`item` ou `track`).
+    fn track_object(self) -> Option<SpotifyTrack> {
+        if let Some(track) = self.item {
+            return Some(track);
+        }
+        match self.track {
+            Some(value) if value.is_object() => serde_json::from_value(value).ok(),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -147,8 +165,48 @@ struct PagingTracks {
     items: Vec<PlaylistEntry>,
     #[serde(default)]
     next: Option<String>,
+}
+
+/// Compteur de pistes d'une playlist renvoyé par `/me/playlists`.
+#[derive(Debug, Deserialize, Default)]
+struct TrackTotal {
     #[serde(default)]
     total: u32,
+}
+
+/// Entrée de la page `/me/playlists` (playlist de l'utilisateur connecté).
+#[derive(Debug, Deserialize)]
+struct UserPlaylistItem {
+    id: String,
+    name: String,
+    #[serde(default)]
+    owner: Option<SpotifyOwner>,
+    #[serde(default)]
+    collaborative: bool,
+    /// Compteur de pistes : `tracks` avant 2026, renommé `items` depuis.
+    #[serde(default)]
+    tracks: Option<TrackTotal>,
+    #[serde(default)]
+    items: Option<TrackTotal>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PlaylistsPage {
+    #[serde(default)]
+    items: Vec<UserPlaylistItem>,
+    #[serde(default)]
+    next: Option<String>,
+}
+
+/// Résumé d'une playlist du compte (lecture seule, sans les pistes).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserPlaylistInfo {
+    pub id: String,
+    pub name: String,
+    pub owner: Option<String>,
+    /// Nombre de titres déclaré par l'API (inclut les pistes locales/indisponibles).
+    pub track_count: u32,
+    pub collaborative: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -161,34 +219,90 @@ struct SpotifyPlaylist {
     owner: Option<SpotifyOwner>,
     #[serde(default)]
     images: Vec<SpotifyImage>,
-    tracks: PagingTracks,
+    /// Première page de pistes, sous `tracks` avant 2026.
+    #[serde(default)]
+    tracks: Option<PagingTracks>,
+    /// Même page, renommée `items` par l'API depuis février 2026.
+    #[serde(default)]
+    items: Option<PagingTracks>,
 }
 
 /// Client Spotify (Client Credentials, sans inscription utilisateur).
 pub struct SpotifyClient {
     http: reqwest::Client,
     credentials: Option<Credentials>,
+    /// Jeton OAuth utilisateur (PKCE) : court-circuite l'authentification
+    /// Client Credentials et donne accès aux playlists du compte (`/me/...`).
+    user_token: Option<String>,
     token: Mutex<Option<CachedToken>>,
 }
 
 impl SpotifyClient {
     /// Client authentifié, capable d'utiliser le repli HTML si besoin.
     pub fn new(credentials: Option<Credentials>) -> Result<Self> {
-        let http = reqwest::Client::builder()
-            .user_agent(USER_AGENT)
-            .timeout(Duration::from_secs(30))
-            .connect_timeout(Duration::from_secs(10))
-            .build()?;
         Ok(Self {
-            http,
+            http: Self::build_http()?,
             credentials,
+            user_token: None,
             token: Mutex::new(None),
         })
     }
 
-    /// `true` si des identifiants permettent d'appeler l'API officielle.
+    /// Client utilisant un jeton d'accès OAuth (flux PKCE) déjà obtenu.
+    ///
+    /// Le jeton est fourni tel quel (l'appelant gère son rafraîchissement) :
+    /// il n'est jamais persisté par ce module.
+    pub fn with_access_token(access_token: impl Into<String>) -> Result<Self> {
+        Ok(Self {
+            http: Self::build_http()?,
+            credentials: None,
+            user_token: Some(access_token.into()),
+            token: Mutex::new(None),
+        })
+    }
+
+    fn build_http() -> Result<reqwest::Client> {
+        Ok(reqwest::Client::builder()
+            .user_agent(USER_AGENT)
+            .timeout(Duration::from_secs(30))
+            .connect_timeout(Duration::from_secs(10))
+            .build()?)
+    }
+
+    /// `true` si un jeton utilisateur ou des identifiants permettent d'appeler
+    /// l'API officielle.
     pub fn is_authenticated(&self) -> bool {
-        self.credentials.as_ref().is_some_and(Credentials::is_complete)
+        self.user_token.is_some() || self.credentials.as_ref().is_some_and(Credentials::is_complete)
+    }
+
+    /// Playlists du compte connecté (paginées, lecture seule).
+    ///
+    /// Nécessite un jeton utilisateur : les identifiants Client Credentials ne
+    /// donnent pas accès aux playlists privées d'un compte.
+    pub async fn list_user_playlists(&self) -> Result<Vec<UserPlaylistInfo>> {
+        if self.user_token.is_none() {
+            return Err(Error::MissingCredentials);
+        }
+        let token = self.access_token().await?;
+        let mut next = Some(format!("{API_BASE}/me/playlists?limit=50"));
+        let mut playlists = Vec::new();
+        while let Some(url) = next {
+            let response = self.authorized_get(&url, &token).await?;
+            let page: PlaylistsPage = response.json().await?;
+            for item in page.items {
+                // Compteur lu sous `items` (2026) ou `tracks` (avant).
+                let track_count = item.tracks.or(item.items).map(|t| t.total).unwrap_or(0);
+                playlists.push(UserPlaylistInfo {
+                    id: item.id,
+                    name: item.name,
+                    owner: item.owner.and_then(|owner| owner.display_name),
+                    track_count,
+                    collaborative: item.collaborative,
+                });
+            }
+            next = page.next;
+        }
+        Ok(playlists)
     }
 
     /// Récupère la playlist, en choisissant automatiquement le mode disponible.
@@ -207,26 +321,23 @@ impl SpotifyClient {
 
         let first_url = format!("{API_BASE}/playlists/{playlist_id}");
         let response = self.authorized_get(&first_url, &token).await?;
-        let mut page: SpotifyPlaylist = response.json().await?;
+        let mut playlist: SpotifyPlaylist = response.json().await?;
 
-        let mut tracks = Vec::with_capacity(page.tracks.total as usize);
+        let mut tracks = Vec::new();
         let mut position = 0u32;
 
-        loop {
-            let items = std::mem::take(&mut page.tracks.items);
-            for entry in items {
-                position += 1;
-                let Some(track) = entry.track else {
-                    continue; // piste locale ou supprimée
-                };
-                tracks.push(convert_track(track, position, entry.is_local));
+        // La première page est embarquée dans la réponse de la playlist
+        // (`tracks` avant 2026, `items` depuis) ; les suivantes forment un objet
+        // de pagination autonome, d'où deux désérialisations distinctes.
+        if let Some(page) = playlist.tracks.take().or_else(|| playlist.items.take()) {
+            push_entries(&mut tracks, &mut position, page.items);
+            let mut next = page.next;
+            while let Some(url) = next {
+                let response = self.authorized_get(&url, &token).await?;
+                let page: PagingTracks = response.json().await?;
+                push_entries(&mut tracks, &mut position, page.items);
+                next = page.next;
             }
-            let Some(next) = page.tracks.next.clone() else {
-                break;
-            };
-            let response = self.authorized_get(&next, &token).await?;
-            let follow_up: SpotifyPlaylist = response.json().await?;
-            page.tracks = follow_up.tracks;
         }
 
         if tracks.is_empty() {
@@ -234,11 +345,11 @@ impl SpotifyClient {
         }
 
         Ok(Playlist {
-            id: page.id,
-            name: page.name,
-            description: page.description,
-            owner: page.owner.and_then(|owner| owner.display_name),
-            cover_url: page.images.into_iter().next().map(|image| image.url),
+            id: playlist.id,
+            name: playlist.name,
+            description: playlist.description,
+            owner: playlist.owner.and_then(|owner| owner.display_name),
+            cover_url: playlist.images.into_iter().next().map(|image| image.url),
             declared_track_count: Some(tracks.len() as u32),
             tracks,
         })
@@ -293,7 +404,13 @@ impl SpotifyClient {
     }
 
     /// Jeton Client Credentials, mis en cache jusqu'à 60 s avant expiration.
+    ///
+    /// Lorsqu'un jeton utilisateur (OAuth PKCE) est présent, il est renvoyé tel
+    /// quel : la gestion de son rafraîchissement incombe à l'appelant.
     async fn access_token(&self) -> Result<String> {
+        if let Some(token) = &self.user_token {
+            return Ok(token.clone());
+        }
         let credentials = self
             .credentials
             .as_ref()
@@ -383,6 +500,18 @@ fn store_disk_token(token: &CachedToken) {
     };
     if let Ok(json) = serde_json::to_string(&payload) {
         let _ = std::fs::write(path, json);
+    }
+}
+
+/// Ajoute les pistes d'une page en conservant la numérotation d'origine (les
+/// entrées locales ou supprimées consomment une position sans être ajoutées).
+fn push_entries(tracks: &mut Vec<Track>, position: &mut u32, entries: Vec<PlaylistEntry>) {
+    for entry in entries {
+        *position += 1;
+        let is_local = entry.is_local;
+        if let Some(track) = entry.track_object() {
+            tracks.push(convert_track(track, *position, is_local));
+        }
     }
 }
 

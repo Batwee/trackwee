@@ -1006,7 +1006,7 @@ mod tests {
                 entry
                     .file_name()
                     .to_string_lossy()
-                    .starts_with("report_Ma Playlist_")
+                    .starts_with(".report_Ma Playlist_")
             })
             .collect();
         assert_eq!(reports.len(), 1);

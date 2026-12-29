@@ -22,6 +22,9 @@ pub enum Error {
     #[error("spotify token request failed with status {status}")]
     TokenEndpoint { status: u16 },
 
+    #[error("spotify oauth error: {0}")]
+    OAuth(String),
+
     #[error("playlist contains no resolvable track")]
     EmptyPlaylist,
 
@@ -62,6 +65,12 @@ pub enum Error {
     #[error("`{0}` cannot be used as a file name component")]
     InvalidPathComponent(String),
 
+    #[error("serato markers are unsupported for `{0}`")]
+    UnsupportedMarkerFormat(String),
+
+    #[error("serato marker operation failed: {0}")]
+    Marker(String),
+
     #[error("operation cancelled")]
     Cancelled,
 }
@@ -76,6 +85,11 @@ impl Error {
             path: path.into(),
             source,
         }
+    }
+
+    /// Construit une erreur d'écriture de marqueur Serato.
+    pub fn marker(detail: impl Into<String>) -> Self {
+        Error::Marker(detail.into())
     }
 
     /// `true` si l'erreur provient d'une annulation volontaire.

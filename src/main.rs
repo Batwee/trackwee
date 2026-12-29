@@ -13,6 +13,8 @@
 mod cli;
 mod i18n;
 mod settings;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod tray;
 mod ui;
 
 use clap::Parser;
