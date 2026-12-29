@@ -20,14 +20,16 @@ names, ID3v2 / Vorbis tags, embedded cover art and a JSON run report.
 | --- | --- | --- |
 | **Windows** (x64) | ✅ Available | [TrackWee.exe](https://github.com/Batwee/trackwee/releases/latest/download/TrackWee.exe) |
 | **Windows** (ARM64) | ✅ Available | [TrackWee-arm64.exe](https://github.com/Batwee/trackwee/releases/latest/download/TrackWee-arm64.exe) |
-| **macOS** (Apple Silicon) | ✅ Available | [TrackWee-macos-universal.zip](https://github.com/Batwee/trackwee/releases/latest/download/TrackWee-macos-universal.zip) |
+| **macOS** (universal) | ✅ Available | [TrackWee-macos-universal.zip](https://github.com/Batwee/trackwee/releases/latest/download/TrackWee-macos-universal.zip) |
 
 The links above always point to the latest release, so a single click downloads the
-right build for your platform. The macOS build is a universal binary (Apple Silicon
-+ Intel), but only **Apple Silicon** is confirmed — **Intel is not confirmed**. The
-macOS download is a `.zip` containing **TrackWee.app**: unzip it and drag the app
-into *Applications*. The app is not notarized, so macOS blocks the first launch: try
-to open it, click **Done** on the warning, then go to **System Settings → Privacy &
+right build for your platform.
+
+On macOS, the download is a `.zip` containing **TrackWee.app**. It is a **universal
+binary** that includes both an Apple Silicon and an Intel build, but only **Apple
+Silicon has been tested** — **Intel is untested**. Unzip it and drag the app into
+*Applications*. The app is not notarized, so macOS blocks the first launch: try to
+open it, click **Done** on the warning, then go to **System Settings → Privacy &
 Security**, scroll all the way down and click **Open Anyway**. You can also build
 from source on any platform (see [Build](#build)).
 
@@ -280,9 +282,10 @@ un dossier par playlist, des pistes nommées `Artiste - Titre.ext` et un
 `report.json`. Licence GPL-3.0-or-later. Le crate et l'exécutable s'appellent
 `trackwee`.
 
-Disponibilité : les exécutables Windows `.exe` et macOS (Apple Silicon) sont
-téléchargeables en un clic depuis la page **Releases** (voir le tableau
-« Availability ») ; **Apple Silicon** est confirmé, **Intel** non confirmé.
+Disponibilité : les exécutables Windows `.exe` et macOS (binaire **universel** :
+Apple Silicon **et** Intel) sont téléchargeables en un clic depuis la page
+**Releases** (voir le tableau « Availability ») ; **Apple Silicon** est testé,
+**Intel** n'est pas testé.
 
 Synchronisation des playlists (Spotify Sync) — fonction d'**automatisation
 optionnelle**, distincte de la conversion ponctuelle ci-dessus : ici, pas d'URL à
