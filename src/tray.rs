@@ -12,7 +12,7 @@
 //! n'est compilé que sur ces plateformes (voir `main.rs`).
 
 use std::sync::mpsc::{channel, Receiver};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
@@ -58,9 +58,28 @@ const ID_RELEASE: &str = "tw.release";
 const PREFIX_OPEN: &str = "tw.open:";
 const PREFIX_SYNC: &str = "tw.sync:";
 
+/// Enveloppe rendant l'icône stockable dans un `static`.
+///
+/// `TrayIcon` n'est pas `Send` (il encapsule un `Rc` vers l'implémentation
+/// native), alors que le gestionnaire d'événements du menu — qui doit pouvoir
+/// arrêter le programme — l'est. L'enveloppe autorise ce partage : l'accès
+/// reste exclusif (protégé par un `Mutex`) et n'a lieu que sur le fil principal,
+/// celui qui a créé la fenêtre cachée du tray.
+struct SharedTray(TrayIcon);
+unsafe impl Send for SharedTray {}
+
+/// Icône courante de la zone de notification (une seule par processus).
+static TRAY_ICON: Mutex<Option<SharedTray>> = Mutex::new(None);
+
+/// Retire l'icône de la zone de notification et la détruit.
+///
+/// Le `Drop` de `TrayIcon` envoie `NIM_DELETE` puis détruit la fenêtre cachée.
+fn remove_icon() {
+    drop(TRAY_ICON.lock().unwrap().take());
+}
+
 /// Icône de zone de notification et son menu.
 pub struct Tray {
-    icon: TrayIcon,
     receiver: Receiver<TrayCommand>,
 }
 
@@ -77,6 +96,16 @@ impl Tray {
         // l'identifiant du menu en commande et réveille l'interface.
         let handler_sender = sender.clone();
         MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
+            // Windows : la fenêtre peut être fermée (croix) tout en laissant le
+            // programme tourner en arrière-plan. eframe n'appelle alors plus
+            // `update()`, donc la commande déposée dans le canal ne serait
+            // jamais lue et « Quitter » resterait sans effet. Le menu étant
+            // dépilé sur le fil principal, on arrête ici même le processus.
+            #[cfg(target_os = "windows")]
+            if event.id.0.as_str() == ID_QUIT {
+                remove_icon();
+                std::process::exit(0);
+            }
             if let Some(command) = command_for(&event.id) {
                 let _ = handler_sender.send(command);
             }
@@ -95,9 +124,9 @@ impl Tray {
         // Windows : icône couleur telle quelle.
         #[cfg(target_os = "windows")]
         let builder = builder.with_icon(icon);
-        let icon = builder.build().ok()?;
+        *TRAY_ICON.lock().unwrap() = Some(SharedTray(builder.build().ok()?));
 
-        Some(Self { icon, receiver })
+        Some(Self { receiver })
     }
 
     /// Remplace le menu (compteurs et état de synchronisation à jour).
@@ -106,8 +135,11 @@ impl Tray {
     /// l'application, si elle est connue : elle apparaît alors à côté de
     /// l'entrée « Voir la release » à titre d'indicateur.
     pub fn update_menu(&self, playlists: &[TrayPlaylist], syncing: bool, release: Option<&str>) {
-        self.icon
-            .set_menu(Some(Box::new(build_menu(playlists, syncing, release))));
+        if let Some(shared) = TRAY_ICON.lock().unwrap().as_ref() {
+            shared
+                .0
+                .set_menu(Some(Box::new(build_menu(playlists, syncing, release))));
+        }
     }
 
     /// Dépile la prochaine action demandée depuis le menu.
@@ -119,14 +151,22 @@ impl Tray {
     ///
     /// À appeler avant l'arrêt du programme : sur Windows le retrait doit se
     /// faire pendant que la boucle de messages est encore active, sinon une
-    /// icône « fantôme » peut subsister. Le retrait définitif a ensuite lieu à
-    /// la destruction de `TrayIcon` (implémentation `Drop` de la dépendance).
+    /// icône « fantôme » peut subsister.
     pub fn remove(&mut self) {
         // Masque d'abord l'icône (état « caché ») : certaines versions de la
         // barre des tâches ignorent une suppression directe et laissent la
         // vignette visible jusqu'au survol de la zone.
         #[cfg(target_os = "windows")]
-        let _ = self.icon.set_visible(false);
+        if let Some(shared) = TRAY_ICON.lock().unwrap().as_ref() {
+            let _ = shared.0.set_visible(false);
+        }
+        remove_icon();
+    }
+}
+
+impl Drop for Tray {
+    fn drop(&mut self) {
+        remove_icon();
     }
 }
 
