@@ -46,7 +46,15 @@ télécharger l'audio ; définissez TRACKWEE_YTDLP= (vide) pour le désactiver."
 /// Récupère les métadonnées d'une playlist (Spotify par défaut, ou YouTube) et
 /// construit un dossier taggé.
 #[derive(Debug, Parser)]
-#[command(name = "trackwee", version, about = crate::i18n::tr(crate::i18n::CLI_ABOUT))]
+#[command(
+    name = "trackwee",
+    version = concat!(
+        env!("CARGO_PKG_VERSION_MAJOR"),
+        ".",
+        env!("CARGO_PKG_VERSION_MINOR")
+    ),
+    about = crate::i18n::tr(crate::i18n::CLI_ABOUT)
+)]
 pub struct Cli {
     #[arg(long, short = 'u', value_name = "URL", help = tr(CLI_HELP_URL))]
     pub url: Option<String>,

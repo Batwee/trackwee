@@ -1456,7 +1456,18 @@ impl App {
                     );
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    badge(ui, concat!("v", env!("CARGO_PKG_VERSION")), VIOLET);
+                    // Schéma de version à deux composantes : le correctif (patch)
+                    // de `Cargo.toml` reste interne et n'est jamais affiché.
+                    badge(
+                        ui,
+                        concat!(
+                            "v",
+                            env!("CARGO_PKG_VERSION_MAJOR"),
+                            ".",
+                            env!("CARGO_PKG_VERSION_MINOR")
+                        ),
+                        VIOLET,
+                    );
                 });
             });
         });

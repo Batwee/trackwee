@@ -1,5 +1,7 @@
 # TrackWee
 
+**Latest release: v1.2**
+
 **Windows:** [**download the latest TrackWee.exe**](https://github.com/Batwee/trackwee/releases/latest/download/TrackWee.exe) — one click, no build required.
 
 TrackWee is a small desktop app (Rust, single binary). Give it a **Spotify playlist
@@ -19,7 +21,6 @@ names, ID3v2 / Vorbis tags, embedded cover art and a JSON run report.
 | **Windows** (x64) | ✅ Available | [TrackWee.exe](https://github.com/Batwee/trackwee/releases/latest/download/TrackWee.exe) |
 | **Windows** (ARM64) | ✅ Available | [TrackWee-arm64.exe](https://github.com/Batwee/trackwee/releases/latest/download/TrackWee-arm64.exe) |
 | **macOS** (Apple Silicon) | ✅ Available | [TrackWee-macos-universal.zip](https://github.com/Batwee/trackwee/releases/latest/download/TrackWee-macos-universal.zip) |
-| **Linux** | ⏳ Not released yet | — |
 
 The links above always point to the latest release, so a single click downloads the
 right build for your platform. The macOS build is a universal binary (Apple Silicon
@@ -295,8 +296,7 @@ un dossier par playlist, des pistes nommées `01 - Artiste - Titre.ext` et un
 
 Disponibilité : les exécutables Windows `.exe` et macOS (Apple Silicon) sont
 téléchargeables en un clic depuis la page **Releases** (voir le tableau
-« Availability ») ; **Apple Silicon** est confirmé, **Intel** non confirmé ; Linux
-pas encore publié (compilation depuis les sources possible).
+« Availability ») ; **Apple Silicon** est confirmé, **Intel** non confirmé.
 
 Synchronisation des playlists (Spotify Sync) : l'application compare l'état local
 (nombre et noms de fichiers, complétés par une signature) à la playlist et ne

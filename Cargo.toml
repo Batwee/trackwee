@@ -1,6 +1,6 @@
 [package]
 name = "trackwee"
-version = "0.2.3"
+version = "1.2.0"
 edition = "2021"
 rust-version = "1.89"
 description = "Récupère les métadonnées d'une playlist Spotify (par défaut) ou YouTube et construit un dossier audio structuré et taggé, sans contournement de DRM."
