@@ -68,8 +68,9 @@ const RED: Color32 = Color32::from_rgb(0xe8, 0x70, 0x64);
 const GITHUB_URL: &str = "https://github.com/Batwee/trackwee";
 /// Page des téléchargements de la dernière release (bannière et menu du tray).
 const RELEASES_URL: &str = "https://github.com/Batwee/trackwee/releases/latest";
-/// API GitHub renvoyant la dernière release publiée (`tag_name`).
-const RELEASES_API_URL: &str = "https://api.github.com/repos/Batwee/trackwee/releases/latest";
+/// Fichier texte de la branche `main` donnant la dernière version disponible
+/// (ex. « 1.4 »). Publier une version = modifier une seule ligne, sans tag ni CI.
+const VERSION_URL: &str = "https://raw.githubusercontent.com/Batwee/trackwee/main/version.txt";
 
 /// Version **affichée** de l'application, sur deux composantes (« 1.2 ») : le
 /// correctif (patch) de `Cargo.toml` reste interne et n'apparaît jamais.
@@ -828,14 +829,15 @@ impl App {
             }
         }
 
-        // Contrôle de version **léger** : une seule requête au démarrage vers
-        // l'API GitHub ; le résultat remonte par `WorkerMessage::ReleaseChecked`.
-        // Silencieux en cas d'échec (hors ligne, quota d'API…) : aucune gêne.
+        // Contrôle de version **léger** : une seule requête au démarrage vers le
+        // fichier `version.txt` du dépôt ; le résultat remonte par
+        // `WorkerMessage::ReleaseChecked`.
+        // Silencieux en cas d'échec (hors ligne, fichier absent…) : aucune gêne.
         {
             let sender = app.sender.clone();
             let ctx = cc.egui_ctx.clone();
             app.runtime.spawn(async move {
-                if let Some(version) = fetch_latest_release().await {
+                if let Some(version) = fetch_latest_version().await {
                     let _ = sender.send(WorkerMessage::ReleaseChecked(version));
                     ctx.request_repaint();
                 }
@@ -5549,25 +5551,24 @@ fn format_total_duration(ms: u64) -> String {
     }
 }
 
-/// Interroge l'API GitHub pour la dernière release publiée et renvoie sa
-/// version sur deux composantes (ex. « 1.3 », sans le préfixe « v »).
+/// Lit le fichier `version.txt` de la branche `main` et renvoie la dernière
+/// version publiée (ex. « 1.4 », sans le préfixe « v » éventuel).
 ///
-/// Toute erreur — hors ligne, quota d'API, réponse inattendue — est avalée :
+/// Toute erreur — hors ligne, fichier absent, réponse inattendue — est avalée :
 /// le contrôle de version ne doit jamais gêner l'application.
-async fn fetch_latest_release() -> Option<String> {
+async fn fetch_latest_version() -> Option<String> {
     let client = spotify_oauth::http_client().ok()?;
-    let response = client
-        .get(RELEASES_API_URL)
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await
-        .ok()?;
+    let response = client.get(VERSION_URL).send().await.ok()?;
     if !response.status().is_success() {
         return None;
     }
-    let json: serde_json::Value = response.json().await.ok()?;
-    let tag = json.get("tag_name")?.as_str()?.trim();
-    Some(tag.trim_start_matches('v').to_string())
+    let text = response.text().await.ok()?;
+    let version = text.lines().next()?.trim().trim_start_matches('v').trim();
+    if version.is_empty() {
+        None
+    } else {
+        Some(version.to_string())
+    }
 }
 
 /// Vrai si `candidate` est une version strictement plus récente que `current`.

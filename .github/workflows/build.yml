@@ -51,7 +51,8 @@ jobs:
 
   macos:
     name: macOS (universal)
-    runs-on: macos-latest
+    runs-on: macos-14
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
@@ -135,7 +136,10 @@ jobs:
   release:
     name: Release (Windows + macOS)
     needs: [windows, macos]
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Publie dès qu'un tag « v* » est poussé et que les builds Windows ont
+    # réussi : un échec du job macOS (runner instable) ne doit pas empêcher la
+    # release — le zip macOS est alors simplement omis.
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.windows.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -150,13 +154,23 @@ jobs:
           mv dist/trackwee-x86_64-pc-windows-msvc.exe "dist/TrackWee.exe"
           mv dist/trackwee-aarch64-pc-windows-msvc.exe "dist/TrackWee-arm64.exe"
 
+      - name: Collect release files
+        id: files
+        run: |
+          {
+            echo "list<<RELEASE_FILES"
+            echo "dist/TrackWee.exe"
+            echo "dist/TrackWee-arm64.exe"
+            if [ -f "dist/TrackWee-macos-universal.zip" ]; then
+              echo "dist/TrackWee-macos-universal.zip"
+            fi
+            echo "RELEASE_FILES"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            dist/TrackWee.exe
-            dist/TrackWee-arm64.exe
-            dist/TrackWee-macos-universal.zip
+          files: ${{ steps.files.outputs.list }}
           body: |
             ### TrackWee v1.3
 
