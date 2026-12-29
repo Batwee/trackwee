@@ -66,6 +66,25 @@ const RED: Color32 = Color32::from_rgb(0xe8, 0x70, 0x64);
 
 /// Dépôt du projet, ouvert depuis la page « Paramètres ».
 const GITHUB_URL: &str = "https://github.com/Batwee/trackwee";
+/// Page des téléchargements de la dernière release (bannière et menu du tray).
+const RELEASES_URL: &str = "https://github.com/Batwee/trackwee/releases/latest";
+/// API GitHub renvoyant la dernière release publiée (`tag_name`).
+const RELEASES_API_URL: &str = "https://api.github.com/repos/Batwee/trackwee/releases/latest";
+
+/// Version **affichée** de l'application, sur deux composantes (« 1.2 ») : le
+/// correctif (patch) de `Cargo.toml` reste interne et n'apparaît jamais.
+const APP_VERSION: &str = concat!(
+    env!("CARGO_PKG_VERSION_MAJOR"),
+    ".",
+    env!("CARGO_PKG_VERSION_MINOR")
+);
+/// Même version, précédée de « v » pour les pastilles et libellés.
+const APP_VERSION_LABEL: &str = concat!(
+    "v",
+    env!("CARGO_PKG_VERSION_MAJOR"),
+    ".",
+    env!("CARGO_PKG_VERSION_MINOR")
+);
 
 /// Validité d'une application Spotify en mode développement : au-delà, elle doit
 /// être recréée. Sert au compte à rebours affiché dans les Paramètres.
@@ -554,6 +573,9 @@ enum WorkerMessage {
         /// Message d'erreur éventuel (playlist non synchronisée).
         error: Option<String>,
     },
+    /// Dernière version publiée sur GitHub (deux composantes, ex. « 1.3 »),
+    /// remontée par la requête de contrôle de version au démarrage.
+    ReleaseChecked(String),
 }
 
 /// État de l'application.
@@ -594,6 +616,12 @@ struct App {
     settings_open: bool,
     /// Avertissement d'expiration de l'application Spotify déjà acquitté.
     api_warning_dismissed: bool,
+    /// Version publiée sur GitHub plus récente que `APP_VERSION`, si connue.
+    /// `None` : à jour, vérification en cours, échouée ou hors ligne.
+    latest_release: Option<String>,
+    /// Version de release déjà ignorée par l'utilisateur (« Ignorer ») :
+    /// la bannière ne réapparaît alors pas pour cette version.
+    release_dismissed: Option<String>,
     /// Onglet « Spotify Sync » : connexion BYO API et playlists du compte.
     spotify_sync: SpotifySyncState,
     /// Playlist Spotify Sync actuellement ouverte (`None` : liste des playlists).
@@ -732,6 +760,8 @@ impl App {
             confirm_stop: false,
             settings_open: false,
             api_warning_dismissed: false,
+            latest_release: None,
+            release_dismissed: settings.latest_release_dismissed.clone(),
             spotify_sync,
             sync_open: None,
             ledger: SyncLedger::load(),
@@ -798,6 +828,20 @@ impl App {
             }
         }
 
+        // Contrôle de version **léger** : une seule requête au démarrage vers
+        // l'API GitHub ; le résultat remonte par `WorkerMessage::ReleaseChecked`.
+        // Silencieux en cas d'échec (hors ligne, quota d'API…) : aucune gêne.
+        {
+            let sender = app.sender.clone();
+            let ctx = cc.egui_ctx.clone();
+            app.runtime.spawn(async move {
+                if let Some(version) = fetch_latest_release().await {
+                    let _ = sender.send(WorkerMessage::ReleaseChecked(version));
+                    ctx.request_repaint();
+                }
+            });
+        }
+
         // macOS : la fenêtre native existe déjà (créée par winit avant ce
         // rappel) ; on aligne sa barre de titre sur le fond de l'application.
         #[cfg(target_os = "macos")]
@@ -857,6 +901,7 @@ impl App {
             spotify_api_created_at: self.spotify_sync.api_created_at,
             spotify_api_client_id: self.spotify_sync.api_client_id.clone(),
             spotify_sync_activated,
+            latest_release_dismissed: self.release_dismissed.clone(),
         }
         .save();
     }
@@ -1240,6 +1285,14 @@ impl App {
                     // Passe à la playlist suivante de la file, s'il en reste.
                     self.advance_auto_sync(ctx);
                 }
+                WorkerMessage::ReleaseChecked(version) => {
+                    // Seule une version strictement plus récente mérite la
+                    // bannière ; une réponse en retard après un « Ignorer » est
+                    // naturellement filtrée à l'affichage.
+                    if is_newer_version(&version, APP_VERSION) {
+                        self.latest_release = Some(version);
+                    }
+                }
             }
         }
     }
@@ -1435,6 +1488,9 @@ impl App {
             .show(ui, |ui| {
                 uniform_section_spacing(ui);
                 self.brand_card(ui);
+                // Bannière « nouvelle version » : insérée **entre** le bloc de
+                // marque et les réglages d'export, et masquée si à jour.
+                self.release_banner(ui);
                 self.settings_card(ui, ctx);
                 // Entrée vers la page « Paramètres » (langue, lien GitHub,
                 // crédits), placée sous les réglages d'export.
@@ -1458,16 +1514,7 @@ impl App {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // Schéma de version à deux composantes : le correctif (patch)
                     // de `Cargo.toml` reste interne et n'est jamais affiché.
-                    badge(
-                        ui,
-                        concat!(
-                            "v",
-                            env!("CARGO_PKG_VERSION_MAJOR"),
-                            ".",
-                            env!("CARGO_PKG_VERSION_MINOR")
-                        ),
-                        VIOLET,
-                    );
+                    badge(ui, APP_VERSION_LABEL, VIOLET);
                 });
             });
         });
@@ -1475,6 +1522,70 @@ impl App {
         // mesurée ici est donc déjà disponible pour la section « Pas encore de
         // fichier CSV ? », qui s'aligne ainsi exactement sur ce bloc.
         self.brand_height = frame.response.rect.height();
+    }
+
+    /// Bannière compacte signalant une release GitHub plus récente que celle de
+    /// l'application.
+    ///
+    /// Affichée uniquement si une version plus récente est connue et que
+    /// l'utilisateur ne l'a pas déjà ignorée : elle propose un lien direct vers
+    /// la page de téléchargement, un bouton « Ignorer » (mémorisé) et un rappel
+    /// de supprimer l'ancienne version installée.
+    fn release_banner(&mut self, ui: &mut egui::Ui) {
+        let Some(latest) = self.latest_release.clone() else {
+            return;
+        };
+        if self.release_dismissed.as_deref() == Some(latest.as_str()) {
+            return;
+        }
+
+        let mut dismiss = false;
+        section_frame().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(tr("Nouvelle version disponible"))
+                        .size(13.0)
+                        .strong()
+                        .color(WHITE),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if styled_button(ui, tr("Ignorer"), GHOST_BUTTON, true).clicked() {
+                        dismiss = true;
+                    }
+                    badge(ui, &format!("v{latest}"), AMBER);
+                });
+            });
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(tr_fmt("TrackWee {} est disponible sur GitHub.", &[&latest]))
+                    .size(11.0)
+                    .color(AMBER),
+            );
+            ui.add_space(8.0);
+            if styled_button(
+                ui,
+                &tr_fmt("Télécharger la version {}", &[&latest]),
+                PRIMARY_BUTTON,
+                true,
+            )
+            .clicked()
+            {
+                open_url(RELEASES_URL);
+            }
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(tr(
+                    "Pensez à supprimer l'ancienne version (.exe ou TrackWee.app) après l'installation.",
+                ))
+                .size(10.0)
+                .color(MUTED),
+            );
+        });
+
+        if dismiss {
+            self.release_dismissed = Some(latest);
+            self.save_settings();
+        }
     }
 
     fn settings_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -2619,6 +2730,9 @@ impl App {
                 crate::tray::TrayCommand::Refresh => {
                     self.refresh_sync_playlists(ctx);
                 }
+                crate::tray::TrayCommand::ViewRelease => {
+                    open_url(RELEASES_URL);
+                }
             }
         }
 
@@ -2680,6 +2794,12 @@ impl App {
             })
             .collect();
         let syncing = self.running || self.auto_sync_busy;
+        // Indicateur « Voir la release » : seule une version plus récente non
+        // ignorée est affichée ; l'icône du tray, elle, n'est jamais modifiée.
+        let release = self
+            .latest_release
+            .as_deref()
+            .filter(|version| self.release_dismissed.as_deref() != Some(*version));
         let signature = {
             let mut value = String::new();
             for playlist in &playlists {
@@ -2689,12 +2809,13 @@ impl App {
                 ));
             }
             value.push_str(if syncing { "sync" } else { "idle" });
+            value.push_str(release.unwrap_or(""));
             value
         };
         if self.tray_signature.as_deref() == Some(signature.as_str()) {
             return;
         }
-        tray.update_menu(&playlists, syncing);
+        tray.update_menu(&playlists, syncing, release);
         self.tray_signature = Some(signature);
     }
 
@@ -5402,6 +5523,42 @@ fn format_total_duration(ms: u64) -> String {
     } else {
         format!("{minutes} min")
     }
+}
+
+/// Interroge l'API GitHub pour la dernière release publiée et renvoie sa
+/// version sur deux composantes (ex. « 1.3 », sans le préfixe « v »).
+///
+/// Toute erreur — hors ligne, quota d'API, réponse inattendue — est avalée :
+/// le contrôle de version ne doit jamais gêner l'application.
+async fn fetch_latest_release() -> Option<String> {
+    let client = spotify_oauth::http_client().ok()?;
+    let response = client
+        .get(RELEASES_API_URL)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let json: serde_json::Value = response.json().await.ok()?;
+    let tag = json.get("tag_name")?.as_str()?.trim();
+    Some(tag.trim_start_matches('v').to_string())
+}
+
+/// Vrai si `candidate` est une version strictement plus récente que `current`.
+///
+/// La comparaison porte sur « majeur.mineur » : le correctif éventuel d'un tag
+/// est ignoré, comme dans l'affichage de la version de l'application.
+fn is_newer_version(candidate: &str, current: &str) -> bool {
+    fn parse(value: &str) -> (u64, u64) {
+        let value = value.trim().trim_start_matches('v');
+        let mut parts = value.split('.');
+        let major = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
+        let minor = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
+        (major, minor)
+    }
+    parse(candidate) > parse(current)
 }
 
 fn open_url(url: &str) {

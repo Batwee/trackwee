@@ -55,6 +55,10 @@ pub struct Settings {
     /// d'arrière-plan a été activée. Restaurés au lancement : une fois la liste
     /// du compte rechargée, leur statut « synchronisée » réapparaît.
     pub spotify_sync_activated: Option<Vec<String>>,
+    /// Version (deux composantes, ex. « 1.3 ») d'une release GitHub déjà
+    /// ignorée par l'utilisateur : la bannière de mise à jour ne réapparaîtra
+    /// que pour une version strictement plus récente.
+    pub latest_release_dismissed: Option<String>,
 }
 
 impl Settings {
@@ -130,6 +134,7 @@ mod tests {
             spotify_api_created_at: Some(1_690_000_000),
             spotify_api_client_id: Some("client".to_string()),
             spotify_sync_activated: Some(vec!["playlist-a".to_string(), "playlist-b".to_string()]),
+            latest_release_dismissed: Some("1.3".to_string()),
         };
         let raw = serde_json::to_string(&settings).expect("sérialisation");
         let parsed: Settings = serde_json::from_str(&raw).expect("désérialisation");
@@ -148,11 +153,22 @@ mod tests {
             parsed.spotify_sync_activated.as_deref(),
             Some(["playlist-a".to_string(), "playlist-b".to_string()].as_slice())
         );
+        assert_eq!(parsed.latest_release_dismissed.as_deref(), Some("1.3"));
     }
 
     #[test]
     fn missing_fields_keep_defaults() {
         let empty: Settings = serde_json::from_str("{}").expect("objet vide");
         assert!(empty.out_dir.is_none() && empty.format.is_none());
+        assert!(empty.latest_release_dismissed.is_none());
+    }
+
+    /// Un fichier écrit par une version plus récente (champ inconnu) reste
+    /// lisible : la migration est douce, aucune fonctionnalité ne casse.
+    #[test]
+    fn unknown_fields_are_ignored() {
+        let raw = r#"{"out_dir":"/tmp/out","future_option":42}"#;
+        let parsed: Settings = serde_json::from_str(raw).expect("champ inconnu toléré");
+        assert_eq!(parsed.out_dir.as_deref(), Some("/tmp/out"));
     }
 }

@@ -18,7 +18,7 @@ use eframe::egui;
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
-use crate::i18n::tr;
+use crate::i18n::{tr, tr_fmt};
 
 /// Action demandée depuis le menu de la zone de notification.
 #[derive(Debug, Clone)]
@@ -35,6 +35,8 @@ pub enum TrayCommand {
     SyncAll,
     /// Recharger les compteurs des playlists.
     Refresh,
+    /// Ouvrir la page des téléchargements de la dernière release GitHub.
+    ViewRelease,
 }
 
 /// Identifiant (Spotify) et compteurs d'une playlist affichée dans le menu.
@@ -52,6 +54,7 @@ const ID_SHOW: &str = "tw.show";
 const ID_QUIT: &str = "tw.quit";
 const ID_SYNC_ALL: &str = "tw.sync-all";
 const ID_REFRESH: &str = "tw.refresh";
+const ID_RELEASE: &str = "tw.release";
 const PREFIX_OPEN: &str = "tw.open:";
 const PREFIX_SYNC: &str = "tw.sync:";
 
@@ -81,7 +84,7 @@ impl Tray {
         })));
 
         let icon = load_icon()?;
-        let menu = build_menu(&[], false);
+        let menu = build_menu(&[], false, None);
         let builder = TrayIconBuilder::new()
             .with_tooltip("TrackWee")
             .with_menu(Box::new(menu));
@@ -98,8 +101,13 @@ impl Tray {
     }
 
     /// Remplace le menu (compteurs et état de synchronisation à jour).
-    pub fn update_menu(&self, playlists: &[TrayPlaylist], syncing: bool) {
-        self.icon.set_menu(Some(Box::new(build_menu(playlists, syncing))));
+    ///
+    /// `release` porte la version publiée plus récente que celle de
+    /// l'application, si elle est connue : elle apparaît alors à côté de
+    /// l'entrée « Voir la release » à titre d'indicateur.
+    pub fn update_menu(&self, playlists: &[TrayPlaylist], syncing: bool, release: Option<&str>) {
+        self.icon
+            .set_menu(Some(Box::new(build_menu(playlists, syncing, release))));
     }
 
     /// Dépile la prochaine action demandée depuis le menu.
@@ -116,6 +124,7 @@ fn command_for(id: &MenuId) -> Option<TrayCommand> {
         ID_QUIT => Some(TrayCommand::Quit),
         ID_SYNC_ALL => Some(TrayCommand::SyncAll),
         ID_REFRESH => Some(TrayCommand::Refresh),
+        ID_RELEASE => Some(TrayCommand::ViewRelease),
         _ => {
             if let Some(rest) = id.strip_prefix(PREFIX_SYNC) {
                 Some(TrayCommand::SyncPlaylist(rest.to_string()))
@@ -129,7 +138,10 @@ fn command_for(id: &MenuId) -> Option<TrayCommand> {
 }
 
 /// Construit le menu natif : une entrée par playlist, puis les actions globales.
-fn build_menu(playlists: &[TrayPlaylist], syncing: bool) -> Menu {
+///
+/// `release` (facultatif) affiche la version publiée plus récente à côté de
+/// l'entrée « Voir la release » ; l'icône elle-même n'est jamais modifiée.
+fn build_menu(playlists: &[TrayPlaylist], syncing: bool, release: Option<&str>) -> Menu {
     let menu = Menu::new();
 
     if playlists.is_empty() {
@@ -179,8 +191,16 @@ fn build_menu(playlists: &[TrayPlaylist], syncing: bool) -> Menu {
     );
     let show = MenuItem::with_id(MenuId::new(ID_SHOW), tr("Ouvrir TrackWee"), true, None);
     let quit = MenuItem::with_id(MenuId::new(ID_QUIT), tr("Quitter TrackWee"), true, None);
+    // Indicateur/action « Voir la release » : le libellé mentionne la version
+    // publiée si elle est plus récente que celle de l'application.
+    let release_label = match release {
+        Some(version) => tr_fmt("Voir la release {}", &[&version]),
+        None => tr("Voir la release").to_string(),
+    };
+    let release_item = MenuItem::with_id(MenuId::new(ID_RELEASE), release_label, true, None);
     let _ = menu.append(&sync_all);
     let _ = menu.append(&refresh);
+    let _ = menu.append(&release_item);
     let _ = menu.append(&PredefinedMenuItem::separator());
     let _ = menu.append(&show);
     let _ = menu.append(&quit);

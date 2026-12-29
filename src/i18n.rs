@@ -1764,6 +1764,71 @@ static TABLE: Table = &[
             "{}: {} brano/i recuperato/i in background.",
         ],
     ),
+    // ----- Contrôle de version (GitHub Releases) -----
+    (
+        "Nouvelle version disponible",
+        [
+            "New version available",
+            "Nueva versión disponible",
+            "Neue Version verfügbar",
+            "Nova versão disponível",
+            "Nuova versione disponibile",
+        ],
+    ),
+    (
+        "TrackWee {} est disponible sur GitHub.",
+        [
+            "TrackWee {} is available on GitHub.",
+            "TrackWee {} está disponible en GitHub.",
+            "TrackWee {} ist auf GitHub verfügbar.",
+            "TrackWee {} está disponível no GitHub.",
+            "TrackWee {} è disponibile su GitHub.",
+        ],
+    ),
+    (
+        "Télécharger la version {}",
+        [
+            "Download version {}",
+            "Descargar la versión {}",
+            "Version {} herunterladen",
+            "Baixar a versão {}",
+            "Scarica la versione {}",
+        ],
+    ),
+    (
+        "Ignorer",
+        ["Dismiss", "Ignorar", "Ignorieren", "Ignorar", "Ignora"],
+    ),
+    (
+        "Pensez à supprimer l'ancienne version (.exe ou TrackWee.app) après l'installation.",
+        [
+            "Remember to delete the old version (.exe or TrackWee.app) after installing.",
+            "Recuerda eliminar la versión anterior (.exe o TrackWee.app) tras la instalación.",
+            "Denken Sie daran, die alte Version (.exe oder TrackWee.app) nach der Installation zu löschen.",
+            "Lembre-se de excluir a versão antiga (.exe ou TrackWee.app) após a instalação.",
+            "Ricorda di eliminare la versione precedente (.exe o TrackWee.app) dopo l'installazione.",
+        ],
+    ),
+    (
+        "Voir la release",
+        [
+            "View the release",
+            "Ver la versión",
+            "Release ansehen",
+            "Ver a versão",
+            "Vedi la release",
+        ],
+    ),
+    (
+        "Voir la release {}",
+        [
+            "View release {}",
+            "Ver la versión {}",
+            "Release {} ansehen",
+            "Ver a versão {}",
+            "Vedi la release {}",
+        ],
+    ),
 ];
 
 /// Index construit au premier appel (une seule allocation pour tout le binaire).
