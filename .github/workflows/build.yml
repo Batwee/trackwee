@@ -158,23 +158,21 @@ jobs:
             dist/TrackWee-arm64.exe
             dist/TrackWee-macos-universal.zip
           body: |
-            ### TrackWee v1.2
+            ### TrackWee v1.3
 
-            Cette version met l'accent sur la **synchronisation des playlists Spotify**.
+            Cette version ajoute un **contrôle de version léger** basé sur GitHub Releases.
 
-            #### Synchronisation des playlists (Spotify Sync)
-            - Connectez votre **propre application Spotify (lecture seule)** pour lister vos playlists et synchroniser chacune dans son propre dossier.
-            - La synchronisation compare l'**état local** (nombre et noms de fichiers, complétés par une **signature de contenu**) à la playlist et ne télécharge que le manquant.
-            - Un fichier téléchargé **hors du flux géré**, ou non reconnu comme déjà présent, peut être re-téléchargé ; les fichiers locaux absents de la playlist sont marqués **« Local / Hors sync »** (jamais supprimés, jamais re-téléchargés).
-            - **Dossier déplacé ou renommé** : réassociation automatique par signature, sans tout retélécharger.
-            - **Dossier introuvable** : la synchronisation automatique est mise en pause par sécurité, avec un bouton **« Relocaliser »** pour vérifier ce qui est déjà présent.
-            - **MP3 renommé** : apparié par ses tags internes pour éviter les doublons ; sinon signalé, jamais écrasé.
-            - **Miniatures** réparables individuellement, sans retoucher les MP3.
+            #### Contrôle de version
+            - Une **bannière compacte** apparaît dans l'application lorsqu'une version plus récente est publiée : lien direct vers la page de téléchargement, bouton **« Ignorer »** (mémorisé — la bannière ne revient que pour une version strictement plus récente) et rappel de supprimer l'ancienne version.
+            - Le **menu de la zone de notification (tray)** gagne une entrée **« Voir la release »** ; l'icône reste dédiée à la synchronisation d'arrière-plan.
+            - **Aucun remplacement automatique de binaire** : le téléchargement reste à votre main.
+            - **Windows dépôt** : pensez à supprimer l'ancien `TrackWee.exe` après l'installation. **macOS** : supprimez l'ancien `TrackWee.app`.
 
             #### Rappels des versions précédentes
+            - **Synchronisation des playlists Spotify** : votre propre application Spotify (lecture seule), un dossier par playlist, téléchargement du seul manquant (signature de contenu, dossiers renommés/déplacés reconnus, aucun écrasement).
             - Interface et messages en **français, anglais, espagnol, allemand, portugais et italien**, avec détection automatique de la langue du système.
             - **Mémorisation** du dossier de destination, du format de fichier, du nombre de workers, de l'intégration de la pochette et de la langue.
             - **Marqueurs Serato** (hot cues) placés automatiquement sur le premier temps (analyse IA « beat-this »).
             - **Barre de menus (tray)** : la synchronisation continue en arrière-plan après fermeture de la fenêtre.
 
-            **Notes complètes** : https://github.com/Batwee/trackwee/compare/v0.2.3...v1.2
+            **Notes complètes** : https://github.com/Batwee/trackwee/compare/v1.2...v1.3

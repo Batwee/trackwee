@@ -1,6 +1,6 @@
 # TrackWee
 
-**Latest release: v1.2**
+**Latest release: v1.3**
 
 **Windows:** [**download the latest TrackWee.exe**](https://github.com/Batwee/trackwee/releases/latest/download/TrackWee.exe) — one click, no build required.
 
