@@ -4,9 +4,9 @@
 
 **Windows:** [**download the latest TrackWee.exe**](https://github.com/Batwee/trackwee/releases/latest/download/TrackWee.exe) — one click, no build required.
 
-TrackWee is a small desktop app (Rust, single binary). Give it a **Spotify playlist
-URL** (the default source) — or an [Exportify](https://exportify.net) **CSV export**,
-or a **YouTube playlist link** — and it builds a clean audio folder: normalized file
+TrackWee is a small desktop app (Rust, single binary). Feed it a playlist — an
+[Exportify](https://exportify.net) **CSV export**, a **Spotify playlist link**, or a
+**YouTube playlist link** — and it builds a clean audio folder: normalized file
 names, ID3v2 / Vorbis tags, embedded cover art and a JSON run report.
 
 > **No DRM circumvention.** Spotify encrypts its streams. TrackWee never touches
@@ -87,17 +87,19 @@ trackwee
 ```
 
 The dark, minimalist interface (violet `#8B5CF6`) lets you pick the **source —
-Spotify (default) or YouTube** — then enter a URL *or* pick an Exportify CSV file,
+Spotify or YouTube** — then enter a URL *or* pick an Exportify CSV file,
 set the output folder, format, naming, layout, concurrency and the minimum score,
 follow live progress and cancel at any time. A demo playlist lets you try the UI
 without a network connection.
 
 ## Playlist sync (Spotify Sync)
 
-Connect your own Spotify app (read-only) to list your playlists and sync each one
-into its own folder. Syncing compares the **local state to the playlist** — the
-number and names of files, backed by a **content signature** — and downloads only
-what is missing:
+An **optional automation** feature, separate from the one-off conversion above: here
+you do **not** paste a URL — you connect your **own Spotify account** (read-only) by
+adding your own Spotify application, which lets TrackWee list your playlists and keep
+each one in its own folder in sync. Syncing compares the **local state to the
+playlist** — the number and names of files, backed by a **content signature** — and
+downloads only what is missing:
 
 - A file downloaded **outside the managed flow**, or one that is **not recognized
   as already present**, may be downloaded again. Naming/layout settings therefore
@@ -126,35 +128,19 @@ Handling of moves, deletions and renames:
 Passing `--url` **or** `--csv` switches to automated (headless) mode:
 
 ```bash
-# Try it with an Exportify CSV export (no Spotify credentials required)
-trackwee --csv "C:/Users/Admin/Desktop/guitar_live.csv" --out ./out --format wav
-
-# From a Spotify URL (default source)
-trackwee --url "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M" --out ./out
-
-# From a YouTube playlist
-trackwee --source youtube --url "https://www.youtube.com/playlist?list=…" --out ./out
-
-# Full control
-trackwee \
-  --csv "playlist.csv" \
-  --out "D:/Music" \
-  --format flac \
-  --concurrency 4 \
-  --naming index \
-  --layout artist-album \
-  --ascii
+trackwee --csv "playlist.csv" --out ./out --format flac
+trackwee --url "https://open.spotify.com/playlist/…" --out ./out
 ```
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `-u, --url <URL>` | — | URL, `spotify:playlist:…` URI or ID. |
-| `--source <SOURCE>` | `spotify` | Metadata source: `spotify` (default) or `youtube`. |
+| `-u, --url <URL>` | — | Spotify or YouTube URL, `spotify:playlist:…` URI or ID. |
+| `--source <SOURCE>` | `spotify` | Metadata source: `spotify` or `youtube`. |
 | `--csv <FILE>` | — | Exportify CSV export providing the metadata (takes priority over `--url`). |
 | `-o, --out <DIR>` | `./out` | Root folder; the playlist folder is created inside. |
 | `-f, --format <FORMAT>` | `mp3` | `mp3`, `flac`, `wav` or `original` (no transcoding: the extension follows the source). |
-| `-c, --concurrency <N>` | `4` | Tracks processed at the same time (bounded to `1..=8`). |
-| `--naming <SCHEME>` | `index` | `index` (`01 - Artist - Title`) or `date` (`YYYYMMDD - Artist - Title`). |
+| `-c, --concurrency <N>` | `6` | Tracks processed at the same time (bounded to `1..=8`). |
+| `--naming <SCHEME>` | `artist-title` | `artist-title` (`Artist - Title`), `index` (`01 - Artist - Title`) or `date` (`YYYYMMDD - Artist - Title`). |
 | `--layout <LAYOUT>` | `flat` | `flat`, `artist`, `album` or `artist-album`. |
 | `--ascii` | off | Transliterate file names to ASCII. |
 | `--overwrite` | off | Overwrite existing files (otherwise they are skipped). |
@@ -238,8 +224,8 @@ export TRACKWEE_EXTERNAL_FETCH_CMD='my-tool get --id {locator} --out {out}'
 ```
 <Chosen folder>/
 └── <Playlist name>/
-    ├── 01 - Artist - Title.mp3
-    ├── 02 - Artist - Title.mp3
+    ├── Artist - Title.mp3
+    ├── Another Artist - Another Title.mp3
     └── report.json
 ```
 
@@ -278,9 +264,9 @@ GPL-3.0-or-later — see the project notice.
 ## Résumé (français)
 
 TrackWee est une petite application de bureau (Rust, un seul exécutable) : donnez
-l'**URL d'une playlist Spotify** (source par défaut), un **export CSV Exportify**, ou
-un **lien de playlist YouTube**, et elle construit un dossier audio propre : fichiers
-renommés, taggés (ID3v2 / Vorbis), pochette intégrée et rapport `report.json`.
+un **export CSV Exportify**, un **lien de playlist Spotify** ou un **lien de playlist
+YouTube**, et elle construit un dossier audio propre : fichiers renommés, taggés
+(ID3v2 / Vorbis), pochette intégrée et rapport `report.json`.
 
 Aucun contournement de DRM : l'outil ne lit que des **métadonnées** publiques (API
 officielle Spotify ou export CSV) et délègue la récupération audio à des *providers*
@@ -290,7 +276,7 @@ moins une source audio configurée. Si la source retenue n'est pas officielle (c
 live, reprise…), la piste est écrite mais marquée **incertaine**.
 
 Interfaces : graphique (sans `--url` ni `--csv`) ou ligne de commande. Sortie :
-un dossier par playlist, des pistes nommées `01 - Artiste - Titre.ext` et un
+un dossier par playlist, des pistes nommées `Artiste - Titre.ext` et un
 `report.json`. Licence GPL-3.0-or-later. Le crate et l'exécutable s'appellent
 `trackwee`.
 
@@ -298,7 +284,10 @@ Disponibilité : les exécutables Windows `.exe` et macOS (Apple Silicon) sont
 téléchargeables en un clic depuis la page **Releases** (voir le tableau
 « Availability ») ; **Apple Silicon** est confirmé, **Intel** non confirmé.
 
-Synchronisation des playlists (Spotify Sync) : l'application compare l'état local
+Synchronisation des playlists (Spotify Sync) — fonction d'**automatisation
+optionnelle**, distincte de la conversion ponctuelle ci-dessus : ici, pas d'URL à
+coller, mais la **connexion de votre propre compte Spotify** (en lecture seule, via
+votre propre application Spotify) ; l'application compare alors l'état local
 (nombre et noms de fichiers, complétés par une signature) à la playlist et ne
 télécharge que le manquant. Un fichier téléchargé hors du flux géré, ou non
 reconnu comme déjà présent, peut être re-téléchargé ; les fichiers locaux absents
