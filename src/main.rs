@@ -37,6 +37,13 @@ fn main() -> std::process::ExitCode {
     if cli.url.is_some() || cli.csv.is_some() {
         cli::run(cli)
     } else {
+        // Windows : une seule instance graphique à la fois. Une relance
+        // réaffiche la fenêtre déjà ouverte au lieu d'ajouter une seconde
+        // icône de zone de notification.
+        #[cfg(target_os = "windows")]
+        if !acquire_single_instance() {
+            return std::process::ExitCode::SUCCESS;
+        }
         ui::run(cli, settings)
     }
 }
@@ -121,5 +128,62 @@ fn attach_parent_console() {
         if input as isize != INVALID_HANDLE_VALUE && GetStdHandle(STD_INPUT_HANDLE).is_null() {
             SetStdHandle(STD_INPUT_HANDLE, input);
         }
+    }
+}
+
+/// Garantit une seule instance de l'interface graphique sous Windows.
+///
+/// Un mutex nommé sert de verrou : s'il existe déjà, une autre instance est en
+/// cours. Sa fenêtre est alors ramenée au premier plan et la fonction renvoie
+/// `false` pour que le nouveau processus se termine aussitôt — ce qui évite les
+/// icônes de zone de notification en double.
+#[cfg(target_os = "windows")]
+fn acquire_single_instance() -> bool {
+    use core::ffi::c_void;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateMutexW(
+            lp_mutex_attributes: *const c_void,
+            b_initial_owner: i32,
+            lp_name: *const u16,
+        ) -> *mut c_void;
+        fn GetLastError() -> u32;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn FindWindowW(lp_class_name: *const u16, lp_window_name: *const u16) -> *mut c_void;
+        fn ShowWindow(hwnd: *mut c_void, n_cmd_show: i32) -> i32;
+        fn SetForegroundWindow(hwnd: *mut c_void) -> i32;
+    }
+
+    const ERROR_ALREADY_EXISTS: u32 = 183;
+    const SW_RESTORE: i32 = 9;
+    const MUTEX_NAME: &str = "TrackWee.SingleInstance";
+    const WINDOW_TITLE: &str = "TrackWee";
+
+    let name: Vec<u16> = MUTEX_NAME.encode_utf16().chain(std::iter::once(0_u16)).collect();
+
+    unsafe {
+        let handle = CreateMutexW(core::ptr::null(), 0, name.as_ptr());
+        if handle.is_null() {
+            // Création impossible : on ne bloque pas le démarrage.
+            return true;
+        }
+        // Le handle n'est jamais fermé : le mutex est libéré à la fin du
+        // processus, moment auquel une nouvelle instance pourra démarrer.
+        if GetLastError() != ERROR_ALREADY_EXISTS {
+            return true;
+        }
+
+        // Une instance tourne déjà : on réaffiche sa fenêtre au premier plan,
+        // ce qui « fusionne » la relance avec l'application déjà ouverte.
+        let title: Vec<u16> = WINDOW_TITLE.encode_utf16().chain(std::iter::once(0_u16)).collect();
+        let hwnd = FindWindowW(core::ptr::null(), title.as_ptr());
+        if !hwnd.is_null() {
+            ShowWindow(hwnd, SW_RESTORE);
+            SetForegroundWindow(hwnd);
+        }
+        false
     }
 }

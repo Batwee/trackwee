@@ -2707,6 +2707,10 @@ impl App {
                 }
                 crate::tray::TrayCommand::Quit => {
                     self.tray_quit = true;
+                    // Retire l'icône tant que la boucle de messages est encore
+                    // active : sur Windows, une icône laissée en place resterait
+                    // visible après l'arrêt (icône « fantôme »).
+                    self.remove_tray_icon();
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
                 crate::tray::TrayCommand::OpenPlaylist(id) => {
@@ -2763,6 +2767,17 @@ impl App {
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
+    /// Retire définitivement l'icône de la zone de notification.
+    ///
+    /// L'icône est retirée immédiatement (et non à la destruction de `App`) pour
+    /// qu'elle disparaisse même si le programme met du temps à se terminer.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn remove_tray_icon(&mut self) {
+        if let Some(mut tray) = self.tray.take() {
+            tray.remove();
+        }
     }
 
     /// Retrouve les métadonnées d'une playlist à partir de son identifiant.
@@ -3788,6 +3803,15 @@ impl eframe::App for App {
 
         if self.running {
             ctx.request_repaint_after(Duration::from_millis(120));
+        }
+
+        // Arrêt demandé depuis la zone de notification : l'icône a déjà été
+        // retirée (voir `remove_tray_icon`). Sous Windows, on garantit la fin
+        // du processus — sans quoi il peut rester en vie et laisser l'icône en
+        // place, une relance ajoutant alors une seconde icône.
+        #[cfg(target_os = "windows")]
+        if self.tray_quit {
+            std::process::exit(0);
         }
     }
 }

@@ -114,6 +114,20 @@ impl Tray {
     pub fn poll(&self) -> Option<TrayCommand> {
         self.receiver.try_recv().ok()
     }
+
+    /// Retire immédiatement l'icône de la zone de notification.
+    ///
+    /// À appeler avant l'arrêt du programme : sur Windows le retrait doit se
+    /// faire pendant que la boucle de messages est encore active, sinon une
+    /// icône « fantôme » peut subsister. Le retrait définitif a ensuite lieu à
+    /// la destruction de `TrayIcon` (implémentation `Drop` de la dépendance).
+    pub fn remove(&mut self) {
+        // Masque d'abord l'icône (état « caché ») : certaines versions de la
+        // barre des tâches ignorent une suppression directe et laissent la
+        // vignette visible jusqu'au survol de la zone.
+        #[cfg(target_os = "windows")]
+        let _ = self.icon.set_visible(false);
+    }
 }
 
 /// Traduit un identifiant de menu en commande.
