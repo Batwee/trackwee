@@ -1,8 +1,8 @@
 # TrackWee
 
-**Latest release: v1.3**
+**Latest release: v1.4**
 
-**Windows:** [**download the latest TrackWee.exe**](https://github.com/Batwee/trackwee/releases/latest/download/TrackWee.exe) — one click, no build required.
+**Windows:** [**get the latest TrackWee.exe**](https://github.com/Batwee/trackwee) — one click, no build required.
 
 TrackWee is a small desktop app (Rust, single binary). Feed it a playlist — an
 [Exportify](https://exportify.net) **CSV export**, a **Spotify playlist link**, or a
@@ -16,14 +16,14 @@ names, ID3v2 / Vorbis tags, embedded cover art and a JSON run report.
 
 ## Availability
 
-| Platform | Status | Download |
+| Platform | Status | Build |
 | --- | --- | --- |
-| **Windows** (x64) | ✅ Available | [TrackWee.exe](https://github.com/Batwee/trackwee/releases/latest/download/TrackWee.exe) |
-| **Windows** (ARM64) | ✅ Available | [TrackWee-arm64.exe](https://github.com/Batwee/trackwee/releases/latest/download/TrackWee-arm64.exe) |
-| **macOS** (universal) | ✅ Available | [TrackWee-macos-universal.zip](https://github.com/Batwee/trackwee/releases/latest/download/TrackWee-macos-universal.zip) |
+| **Windows** (x64) | ✅ Available | [TrackWee.exe](https://github.com/Batwee/trackwee) |
+| **Windows** (ARM64) | ✅ Available | [TrackWee-arm64.exe](https://github.com/Batwee/trackwee) |
+| **macOS** (universal) | ✅ Available | [TrackWee-macos-universal.zip](https://github.com/Batwee/trackwee) |
 
-The links above always point to the latest release, so a single click downloads the
-right build for your platform.
+The builds are published on the [project page](https://github.com/Batwee/trackwee):
+the latest release and its downloadable files are pinned there.
 
 On macOS, the download is a `.zip` containing **TrackWee.app**. It is a **universal
 binary** that includes both an Apple Silicon and an Intel build, but only **Apple

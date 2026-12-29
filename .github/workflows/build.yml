@@ -172,21 +172,21 @@ jobs:
         with:
           files: ${{ steps.files.outputs.list }}
           body: |
-            ### TrackWee v1.3
+            ### TrackWee v1.4
 
-            Cette version ajoute un **contrôle de version léger** basé sur GitHub Releases.
+            Cette version fiabilise le **contrôle de version** et corrige la **zone de notification sous Windows**.
 
             #### Contrôle de version
-            - Une **bannière compacte** apparaît dans l'application lorsqu'une version plus récente est publiée : lien direct vers la page de téléchargement, bouton **« Ignorer »** (mémorisé — la bannière ne revient que pour une version strictement plus récente) et rappel de supprimer l'ancienne version.
-            - Le **menu de la zone de notification (tray)** gagne une entrée **« Voir la release »** ; l'icône reste dédiée à la synchronisation d'arrière-plan.
-            - **Aucun remplacement automatique de binaire** : le téléchargement reste à votre main.
-            - **Windows dépôt** : pensez à supprimer l'ancien `TrackWee.exe` après l'installation. **macOS** : supprimez l'ancien `TrackWee.app`.
+            - La détection d'une nouvelle version ne dépend plus de l'API GitHub Releases : elle lit un simple fichier **`version.txt`** du dépôt. Publier une version = modifier une seule ligne, sans tag ni CI.
+            - La **bannière** de mise à jour est retravaillée (titre, pastille de version alignée à droite, bouton **« Télécharger la vX.Y »**) ; le bouton **« Ignorer »** reste mémorisé par version.
+            - Le bouton de téléchargement ouvre désormais la **page du dépôt GitHub**.
+
+            #### Windows
+            - Correction de la **zone de notification** : plus d'icônes en double à la réouverture, et l'icône disparaît bien à **« Quitter »** (instance unique garantie).
 
             #### Rappels des versions précédentes
             - **Synchronisation des playlists Spotify** : votre propre application Spotify (lecture seule), un dossier par playlist, téléchargement du seul manquant (signature de contenu, dossiers renommés/déplacés reconnus, aucun écrasement).
             - Interface et messages en **français, anglais, espagnol, allemand, portugais et italien**, avec détection automatique de la langue du système.
-            - **Mémorisation** du dossier de destination, du format de fichier, du nombre de workers, de l'intégration de la pochette et de la langue.
-            - **Marqueurs Serato** (hot cues) placés automatiquement sur le premier temps (analyse IA « beat-this »).
             - **Barre de menus (tray)** : la synchronisation continue en arrière-plan après fermeture de la fenêtre.
 
-            **Notes complètes** : https://github.com/Batwee/trackwee/compare/v1.2...v1.3
+            **Notes complètes** : https://github.com/Batwee/trackwee/compare/v1.3...v1.4

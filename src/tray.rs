@@ -35,7 +35,7 @@ pub enum TrayCommand {
     SyncAll,
     /// Recharger les compteurs des playlists.
     Refresh,
-    /// Ouvrir la page des téléchargements de la dernière release GitHub.
+    /// Ouvrir le dépôt GitHub pour y télécharger la nouvelle version.
     ViewRelease,
 }
 

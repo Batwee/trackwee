@@ -1786,13 +1786,13 @@ static TABLE: Table = &[
         ],
     ),
     (
-        "Télécharger la version {}",
+        "Télécharger la v{}",
         [
-            "Download version {}",
-            "Descargar la versión {}",
-            "Version {} herunterladen",
-            "Baixar a versão {}",
-            "Scarica la versione {}",
+            "Download v{}",
+            "Descargar la v{}",
+            "v{} herunterladen",
+            "Baixar a v{}",
+            "Scarica la v{}",
         ],
     ),
     (

@@ -64,10 +64,9 @@ const AMBER: Color32 = Color32::from_rgb(0xf5, 0xc0, 0x42);
 const SKY: Color32 = Color32::from_rgb(0x6c, 0xc7, 0xf5);
 const RED: Color32 = Color32::from_rgb(0xe8, 0x70, 0x64);
 
-/// Dépôt du projet, ouvert depuis la page « Paramètres ».
+/// Dépôt du projet : ouvert depuis la page « Paramètres » et par le bouton de
+/// téléchargement de la bannière (l'utilisateur y récupère la nouvelle version).
 const GITHUB_URL: &str = "https://github.com/Batwee/trackwee";
-/// Page des téléchargements de la dernière release (bannière et menu du tray).
-const RELEASES_URL: &str = "https://github.com/Batwee/trackwee/releases/latest";
 /// Fichier texte de la branche `main` donnant la dernière version disponible
 /// (ex. « 1.4 »). Publier une version = modifier une seule ligne, sans tag ni CI.
 const VERSION_URL: &str = "https://raw.githubusercontent.com/Batwee/trackwee/main/version.txt";
@@ -1544,36 +1543,39 @@ impl App {
         let mut dismiss = false;
         section_frame().show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(tr("Nouvelle version disponible"))
-                        .size(13.0)
-                        .strong()
-                        .color(WHITE),
-                );
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new(tr("Nouvelle version disponible"))
+                            .size(13.0)
+                            .strong()
+                            .color(WHITE),
+                    );
+                    ui.label(
+                        RichText::new(tr_fmt("TrackWee {} est disponible sur GitHub.", &[&latest]))
+                            .size(11.0)
+                            .color(AMBER),
+                    );
+                });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if styled_button(ui, tr("Ignorer"), GHOST_BUTTON, true).clicked() {
-                        dismiss = true;
-                    }
                     badge(ui, &format!("v{latest}"), AMBER);
                 });
             });
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(tr_fmt("TrackWee {} est disponible sur GitHub.", &[&latest]))
-                    .size(11.0)
-                    .color(AMBER),
-            );
             ui.add_space(8.0);
-            if styled_button(
-                ui,
-                &tr_fmt("Télécharger la version {}", &[&latest]),
-                PRIMARY_BUTTON,
-                true,
-            )
-            .clicked()
-            {
-                open_url(RELEASES_URL);
-            }
+            ui.horizontal(|ui| {
+                if styled_button(
+                    ui,
+                    &tr_fmt("Télécharger la v{}", &[&latest]),
+                    PRIMARY_BUTTON,
+                    true,
+                )
+                .clicked()
+                {
+                    open_url(GITHUB_URL);
+                }
+                if styled_button(ui, tr("Ignorer"), GHOST_BUTTON, true).clicked() {
+                    dismiss = true;
+                }
+            });
             ui.add_space(8.0);
             ui.label(
                 RichText::new(tr(
@@ -2737,7 +2739,7 @@ impl App {
                     self.refresh_sync_playlists(ctx);
                 }
                 crate::tray::TrayCommand::ViewRelease => {
-                    open_url(RELEASES_URL);
+                    open_url(GITHUB_URL);
                 }
             }
         }
