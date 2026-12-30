@@ -1669,6 +1669,37 @@ static TABLE: Table = &[
             "{} playlist selezionata/e",
         ],
     ),
+    // --- Accès à la synchronisation (sous « Source de la playlist ») ---
+    (
+        "Synchronisation Spotify",
+        [
+            "Spotify sync",
+            "Sincronización de Spotify",
+            "Spotify-Synchronisierung",
+            "Sincronização do Spotify",
+            "Sincronizzazione Spotify",
+        ],
+    ),
+    (
+        "Synchronisation YouTube",
+        [
+            "YouTube sync",
+            "Sincronización de YouTube",
+            "YouTube-Synchronisierung",
+            "Sincronização do YouTube",
+            "Sincronizzazione YouTube",
+        ],
+    ),
+    (
+        "Ouvrir la synchronisation",
+        [
+            "Open sync",
+            "Abrir la sincronización",
+            "Synchronisierung öffnen",
+            "Abrir a sincronização",
+            "Apri la sincronizzazione",
+        ],
+    ),
     // --- YouTube Sync (playlists sauvegardées par lien) ---
     (
         "Playlists YouTube sauvegardées",

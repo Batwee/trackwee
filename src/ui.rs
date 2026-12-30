@@ -1914,6 +1914,9 @@ impl App {
         // elle occupe toute la hauteur restante.
         uniform_section_spacing(ui);
         self.exportify_step(ui);
+        // Accès à la synchronisation d'arrière-plan, juste sous la section
+        // « Source de la playlist » (un par plateforme).
+        self.sync_entry(ui);
 
         // La bannière d'erreur est placée **avant** le tableau : celui-ci
         // absorbant toute la hauteur restante, elle serait sinon repoussée
@@ -3609,20 +3612,23 @@ impl App {
                         ui.label(RichText::new(hint).size(12.0).color(MUTED));
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        // Sélecteur segmenté : Spotify (par défaut), YouTube,
-                        // YouTube Sync ou Spotify Sync.
-                        for kind in [
-                            SourceKind::SpotifySync,
-                            SourceKind::YoutubeSync,
-                            SourceKind::Youtube,
-                            SourceKind::Spotify,
-                        ] {
-                            let label = source_label(kind);
-                            let style = if self.source == kind {
-                                PRIMARY_BUTTON
-                            } else {
-                                GHOST_BUTTON
+                        // Deux boutons principaux seulement : Spotify et YouTube
+                        // mènent à la synchronisation manuelle (zone actuelle).
+                        // L'accès à la synchronisation d'arrière-plan se trouve
+                        // sous cette section (voir `sync_entry`).
+                        for kind in [SourceKind::Youtube, SourceKind::Spotify] {
+                            let active = match kind {
+                                SourceKind::Spotify => matches!(
+                                    self.source,
+                                    SourceKind::Spotify | SourceKind::SpotifySync
+                                ),
+                                _ => matches!(
+                                    self.source,
+                                    SourceKind::Youtube | SourceKind::YoutubeSync
+                                ),
                             };
+                            let label = source_label(kind);
+                            let style = if active { PRIMARY_BUTTON } else { GHOST_BUTTON };
                             if styled_button(ui, label, style, !running).clicked()
                                 && self.source != kind
                             {
@@ -3630,6 +3636,7 @@ impl App {
                                 // vierge : la playlist chargée (CSV/démo) ne doit
                                 // pas l'emporter sur la nouvelle source choisie.
                                 self.clear();
+                                self.sync_open = None;
                                 self.source = kind;
                             }
                         }
@@ -3670,6 +3677,51 @@ impl App {
                     });
                 });
             });
+    }
+
+    /// Accès à la synchronisation d'arrière-plan de la plateforme courante,
+    /// placé **sous** la section « Source de la playlist ». Les deux boutons
+    /// principaux (Spotify, YouTube) restent donc dédiés à la synchronisation
+    /// manuelle ; cet accès ouvre l'écran de synchronisation dédié (et sert de
+    /// retour vers la sync manuelle).
+    fn sync_entry(&mut self, ui: &mut egui::Ui) {
+        let running = self.running;
+        let in_sync = matches!(self.source, SourceKind::SpotifySync | SourceKind::YoutubeSync);
+        let (title, target) = if in_sync {
+            let (title, platform) = match self.source {
+                SourceKind::YoutubeSync => (tr("Synchronisation YouTube"), SourceKind::Youtube),
+                _ => (tr("Synchronisation Spotify"), SourceKind::Spotify),
+            };
+            (title, platform)
+        } else {
+            match self.source {
+                SourceKind::Youtube => (tr("Synchronisation YouTube"), SourceKind::YoutubeSync),
+                _ => (tr("Synchronisation Spotify"), SourceKind::SpotifySync),
+            }
+        };
+        let mut go = false;
+        section_frame()
+            .inner_margin(egui::Margin::same(16.0))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(title).size(14.0).strong().color(WHITE));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let label = if in_sync {
+                            format!("← {}", tr("Retour"))
+                        } else {
+                            tr("Ouvrir la synchronisation").to_string()
+                        };
+                        if styled_button(ui, &label, GHOST_BUTTON, !running).clicked() {
+                            go = true;
+                        }
+                    });
+                });
+            });
+        if go {
+            self.clear();
+            self.sync_open = None;
+            self.source = target;
+        }
     }
 
     /// Boutons de chargement, placés juste au-dessus de la zone de dépôt.
